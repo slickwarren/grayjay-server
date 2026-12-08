@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:12:54 -0800
+Subject: [PATCH 3/3] Let a TV remote drive the player controls and submit
+ searches
+
+The on-screen keyboard's Done key (keyCode 65376) now submits text fields
+as Enter. In the player, the D-pad shows the controls, Down selects the
+control bar (play/pause and settings for quality and speed), and Back
+steps out one level at a time instead of also leaving fullscreen.
+
+Co-authored-by: opencode (qwen3.8-flash-next) <noreply@opencode.ai>
+---
+ Grayjay.Desktop.Web/src/FocusProvider.tsx     |  4 +-
+ .../PlayerControlsView/index.module.css       | 16 +++-
+ .../player/PlayerControlsView/index.tsx       |  6 +-
+ .../player/VideoPlayerView/index.tsx          | 91 ++++++++++++++++++-
+ Grayjay.Desktop.Web/src/tvKeys.ts             | 64 ++++++++++++-
+ 5 files changed, 171 insertions(+), 10 deletions(-)
+
+diff --git a/Grayjay.Desktop.Web/src/FocusProvider.tsx b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+index 99a17c5..588f7d7 100644
+--- a/Grayjay.Desktop.Web/src/FocusProvider.tsx
++++ b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+@@ -1366,7 +1366,9 @@ export function FocusProvider(props: { children: JSX.Element }) {
+             if (backResult !== true) {
+                 return back();
+             }
+-            return false;
++            // The node handled it. Reported as handled so the key's default is prevented, which tells
++            // the TV key mapping (tvKeys.ts) not to send the player the matching keyup as well.
++            return true;
+         }
+ 
+         if (kind === "options") {
+diff --git a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
+index 3b1d9c0..4290188 100644
+--- a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
++++ b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
+@@ -383,4 +383,18 @@
+     width: 100%;
+     height: calc(100% - 200px);
+     #background-color: rgba(255,0,0,.5);
+-}
+\ No newline at end of file
++}
++
++/* The control a TV remote has selected (VideoPlayerView walks the [data-tv-control] buttons). It has
++   to read from across a room, so it gets a ring larger than the 24px rows, which stop clipping meanwhile. */
++.container [data-tv-selected] {
++    border-radius: 50%;
++    background-color: rgba(255, 255, 255, 0.3);
++    box-shadow: 0 0 0 8px rgba(255, 255, 255, 0.3), 0 0 0 11px #ffffff;
++    transform: scale(1.2);
++}
++
++.leftButtonContainer:has([data-tv-selected]),
++.buttonContainer:has([data-tv-selected]) {
++    overflow: visible;
++}
+diff --git a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+index 02531bc..0f6f817 100644
+--- a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+@@ -578,8 +578,8 @@ const PlayerControlsView: Component<PlayerControlsProps> = (props) => {
+             <div class={styles.progressBarInteractiveArea} onMouseDown={startScrubbing} onMouseOut={onMouseOut} onMouseUp={stopScrubbing} onMouseMove={onMouseMove} />
+ 
+             <div class={styles.leftButtonContainer} style={props.leftButtonContainerStyle}>
+-                <img src={play} class={styles.play} alt="play" style={{display: !props.isPlaying ? "block" : "none" }} onClick={(ev)=>onPlay(ev)} onDblClick={(e) => e.stopPropagation()} />
+-                <img src={pause} class={styles.pause} alt="pause" style={{display: props.isPlaying ? "block" : "none" }} onClick={(ev)=>onPause(ev)} onDblClick={(e) => e.stopPropagation()} />
++                <img src={play} class={styles.play} alt="play" data-tv-control style={{display: !props.isPlaying ? "block" : "none" }} onClick={(ev)=>onPlay(ev)} onDblClick={(e) => e.stopPropagation()} />
++                <img src={pause} class={styles.pause} alt="pause" data-tv-control style={{display: props.isPlaying ? "block" : "none" }} onClick={(ev)=>onPause(ev)} onDblClick={(e) => e.stopPropagation()} />
+                 <img src={props.volume ? ic_volume : ic_mute} class={styles.volume} alt="volume" onClick={(ev)=> onToggleVolume(ev)} onDblClick={(e) => e.stopPropagation()} />
+                 <Show when={props.volume !== undefined}>
+                     <div style="position: relative; height: 24px; width: 92px; flex-shrink: 0" onDblClick={(e) => e.stopPropagation()}>
+@@ -617,7 +617,7 @@ const PlayerControlsView: Component<PlayerControlsProps> = (props) => {
+                     <img src={iconTheatre} class={styles.theatre} alt="theatre" onClick={onTheatre} onDblClick={(e) => e.stopPropagation()} />
+                 </Show>
+                 <img src={cast} class={styles.cast} alt="cast" onClick={onCast} onDblClick={(e) => e.stopPropagation()} />
+-                <img ref={(el)=>settingsButton = el} src={settings} class={styles.settings} alt="settings" onClick={(ev)=>onSettings(ev)} onDblClick={(e) => e.stopPropagation()} />
++                <img ref={(el)=>settingsButton = el} src={settings} class={styles.settings} alt="settings" data-tv-control onClick={(ev)=>onSettings(ev)} onDblClick={(e) => e.stopPropagation()} />
+                 {props.buttons}
+             </div>
+             {props.children}
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index a0aa502..30ecef6 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -21,7 +21,8 @@ import StateWebsocket from '../../../state/StateWebsocket';
+ import Globals from '../../../globals';
+ import { clearLiveChatOnSeek } from '../../../state/StateLiveChat';
+ import { focusable } from '../../../focusable'; void focusable;
+-import { FocusableOptions, InputSource } from '../../../nav';
++import { Direction, FocusableOptions, InputSource } from '../../../nav';
++import { isTvRemote } from '../../../tvKeys';
+ import { SettingsBackend } from '../../../backend/SettingsBackend';
+ import ExceptionModel from '../../../backend/exceptions/ExceptionModel';
+ import UIOverlay from '../../../state/UIOverlay';
+@@ -139,6 +140,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     let subtitleMap: Map<string, HTMLParagraphElement> = new Map<string, HTMLParagraphElement>();
+     let sideLoadedSubtitleTrack: HTMLTrackElement | undefined;
+     const [areControlsVisible, setAreControlsVisible] = createSignal(false);
++    // TV remote: the selected [data-tv-control] button in the control bar, or undefined while the D-pad drives the video.
++    const [tvControl$, setTvControl] = createSignal<number>();
+     const [duration, setDuration] = createSignal(Duration.fromMillis(0));
+     const [videoDimensions, setVideoDimensions] = createSignal({ width: 1920, height: 1080 });
+     const [thumbnailDimensions, setThumbnailDimensions] = createSignal({ width: 1920, height: 1080 });
+@@ -510,7 +513,18 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+             return;
+         }
+         
+-        timeout = setTimeout(() => setAreControlsVisible(false), 3000);
++        if (!isTvRemote) {
++            timeout = setTimeout(() => setAreControlsVisible(false), 3000);
++            return;
++        }
++
++        // On a TV the controls stay up while paused, and longer while a control is selected.
++        timeout = setTimeout(() => {
++            if (!isPlaying())
++                return;
++            setAreControlsVisible(false);
++            setTvControl(undefined);
++        }, untrack(tvControl$) !== undefined ? 8000 : 3000);
+     };
+ 
+     const hideControls = () => {
+@@ -1726,10 +1740,83 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+         }
+     };
+ 
++    // TV remote: the player fills the screen, so the D-pad drives it instead of toggling fullscreen.
++    // Left/Right seek and OK plays or pauses; Down selects the control bar, where Left/Right pick a
++    // button, OK presses it, and Up or Back go back to the video. Outside fullscreen (one Back away),
++    // Down from the bar leaves the player for the details and recommendations below.
++    const tvControlButtons = (): HTMLElement[] =>
++        Array.from(containerRef?.querySelectorAll<HTMLElement>("[data-tv-control]") ?? [])
++            .filter((el) => getComputedStyle(el).display !== "none");
++
++    // The play and pause buttons swap places, so the mark is reapplied when playback state changes.
++    createEffect(() => {
++        const selected = tvControl$();
++        isPlaying();
++        for (const el of containerRef?.querySelectorAll("[data-tv-selected]") ?? [])
++            el.removeAttribute("data-tv-selected");
++        if (selected !== undefined)
++            tvControlButtons()[selected]?.setAttribute("data-tv-selected", "");
++    });
++
++    if (isTvRemote)
++        createEffect(on(isPlaying, () => showControls(), { defer: true }));
++
++    const tvSeekBy = (ms: number) =>
++        void seek(Duration.fromMillis(Math.max(Math.min(duration().toMillis(), position().toMillis() + ms), 0)));
++
++    const tvDirection = (dir: Direction): boolean => {
++        const selected = tvControl$();
++        if (selected === undefined) {
++            if (dir === 'left') tvSeekBy(-5000);
++            else if (dir === 'right') tvSeekBy(5000);
++            else if (dir === 'down') setTvControl(0);
++            else if (dir !== 'up') return false;
++        } else {
++            const last = tvControlButtons().length - 1;
++            if (dir === 'left') setTvControl(Math.max(0, selected - 1));
++            else if (dir === 'right') setTvControl(Math.min(last, selected + 1));
++            else if (dir === 'up') setTvControl(undefined);
++            else if (dir === 'down' && !(props.fullscreen || isFullscreen())) {
++                setTvControl(undefined);
++                hideControls();
++                return false;
++            }
++        }
++        showControls();
++        return true;
++    };
++
++    const tvPress = () => {
++        const selected = tvControl$();
++        if (selected === undefined)
++            void togglePlay();
++        else
++            tvControlButtons()[selected]?.click();
++        showControls();
++    };
++
++    const tvBack = () => {
++        if (tvControl$() === undefined)
++            return false;
++        setTvControl(undefined);
++        showControls();
++        return true;
++    };
++
+     const focusableOpts: Accessor<FocusableOptions | undefined> = createMemo(() => {
+         if (!props.focusable)
+             return undefined;
+ 
++        if (isTvRemote) {
++            return {
++                onPress: tvPress,
++                onPressLabel: "Toggle Playback",
++                onOptions: props.onOptions,
++                onDirection: (el, dir) => tvDirection(dir),
++                onBack: tvBack
++            };
++        }
++
+         return {
+             onPress: togglePlay,
+             onPressLabel: "Toggle Playback",
+diff --git a/Grayjay.Desktop.Web/src/tvKeys.ts b/Grayjay.Desktop.Web/src/tvKeys.ts
+index 9ba36f8..4fcbcb8 100644
+--- a/Grayjay.Desktop.Web/src/tvKeys.ts
++++ b/Grayjay.Desktop.Web/src/tvKeys.ts
+@@ -2,7 +2,8 @@
+ //
+ // The focus navigation (FocusProvider) and the player shortcuts listen for keyboard keys, and the
+ // arrow keys and Enter already arrive as such. The remote's Back and media keys do not, so they are
+-// re-dispatched here as the keyboard keys the UI already understands. Nothing happens outside Tizen.
++// re-dispatched here as the keyboard keys the UI already understands, and so is the on-screen
++// keyboard's Done key, which text fields need as Enter to submit. Nothing happens outside Tizen.
+ 
+ type TizenInputDevice = { registerKeyBatch?: (keys: string[]) => void };
+ 
+@@ -12,9 +13,11 @@ const isTizen = typeof window !== "undefined"
+ /** True on a TV remote, where the arrow keys are the D-pad and must drive focus navigation. */
+ export const isTvRemote = isTizen;
+ 
++const BACK = 10009;
++
+ // Keyed by keyCode, which Tizen documents for its remote keys.
+ const REMAPPED_KEYS: Record<number, { key: string, code: string }> = {
+-    10009: { key: "Escape", code: "Escape" },  // Back (XF86Back)
++    [BACK]: { key: "Escape", code: "Escape" },  // Back (XF86Back)
+     10252: { key: " ", code: "Space" },        // MediaPlayPause: the player toggles on Space
+     417: { key: "l", code: "KeyL" },           // MediaFastForward: the player seeks forward on L
+     412: { key: "j", code: "KeyJ" },           // MediaRewind: the player seeks back on J
+@@ -26,7 +29,52 @@ const MEDIA_KEYS_TO_REGISTER = ["MediaPlayPause", "MediaFastForward", "MediaRewi
+ // The D-pad should already arrive as Arrow* keys; this only corrects older engines that name them differently.
+ const ARROW_KEYS: Record<number, string> = { 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown" };
+ 
++// The on-screen keyboard's Done key arrives with its own keyCode instead of Enter (Samsung's
++// "Keyboard/IME" guide). Its Cancel key (65385) needs nothing: the keyboard closes, and Up/Down
++// then leave the field.
++const IME_DONE = 65376;
++
++let composing = false;
++
++// The focus navigation acts on Escape's keydown (closing a menu, leaving the control bar), but the
++// player leaves the video on Escape's keyup. When the keydown was used, the keyup is dropped.
++let backConsumed = false;
++
++function sendEnter(target: HTMLElement) {
++    for (const type of ["keydown", "keyup"])
++        target.dispatchEvent(new KeyboardEvent(type, { key: "Enter", code: "Enter", bubbles: true, cancelable: true, composed: true }));
++}
++
++function submitOnImeDone(ev: KeyboardEvent) {
++    ev.preventDefault();
++    ev.stopImmediatePropagation();
++    const target = document.activeElement;
++    if (ev.type !== "keydown" || !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement))
++        return;
++
++    // Text fields ignore Enter during a composition, and the keyboard may still be committing its
++    // last word when Done arrives, so wait for that to finish (or give up waiting after 500 ms).
++    let sent = false;
++    const send = () => {
++        if (!sent) {
++            sent = true;
++            sendEnter(target);
++        }
++    };
++    if (composing) {
++        target.addEventListener("compositionend", () => setTimeout(send, 0), { once: true });
++        setTimeout(send, 500);
++    } else {
++        setTimeout(send, 0);
++    }
++}
++
+ function redispatch(type: "keydown" | "keyup", ev: KeyboardEvent) {
++    if (ev.keyCode === IME_DONE) {
++        submitOnImeDone(ev);
++        return;
++    }
++
+     // Events created here have keyCode 0, so they pass straight through this listener.
+     const arrow = ARROW_KEYS[ev.keyCode];
+     const mapped = arrow ? (ev.key === arrow ? undefined : { key: arrow, code: arrow }) : REMAPPED_KEYS[ev.keyCode];
+@@ -35,8 +83,13 @@ function redispatch(type: "keydown" | "keyup", ev: KeyboardEvent) {
+ 
+     ev.preventDefault();
+     ev.stopImmediatePropagation();
++    if (ev.keyCode === BACK && type === "keyup" && backConsumed) {
++        backConsumed = false;
++        return;
++    }
++
+     const target = (document.activeElement as HTMLElement | null) ?? document.body;
+-    target.dispatchEvent(new KeyboardEvent(type, {
++    const notCancelled = target.dispatchEvent(new KeyboardEvent(type, {
+         key: mapped.key,
+         code: mapped.code,
+         repeat: ev.repeat,
+@@ -44,6 +97,8 @@ function redispatch(type: "keydown" | "keyup", ev: KeyboardEvent) {
+         cancelable: true,
+         composed: true
+     }));
++    if (ev.keyCode === BACK && type === "keydown")
++        backConsumed = !notCancelled;
+ }
+ 
+ if (isTizen) {
+@@ -57,5 +112,8 @@ if (isTizen) {
+     // Registered on import, before FocusProvider mounts its own capture listener, so this one runs first.
+     window.addEventListener("keydown", (ev) => redispatch("keydown", ev), { capture: true });
+     window.addEventListener("keyup", (ev) => redispatch("keyup", ev), { capture: true });
++    window.addEventListener("compositionstart", () => composing = true, { capture: true });
++    window.addEventListener("compositionend", () => composing = false, { capture: true });
++    window.addEventListener("focusout", () => composing = false, { capture: true });
+ }
+ 

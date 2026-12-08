@@ -1,0 +1,509 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 12:56:37 -0800
+Subject: [PATCH 1/3] Make --server mode usable from other LAN devices (TV thin
+ client)
+
+Server mode previously refused to start without --ignore-security, which
+turns off all access control. This branch secures it and makes playback
+work for clients that are not on the server itself:
+
+- Pairing token: server mode reads GRAYJAY_SERVER_TOKEN or a 0600
+  server_token file created on first start. A browser pairs once via
+  /pair and receives an HttpOnly, SameSite=Strict cookie. The check runs
+  before static files, the WebSocket and all controllers, and in server
+  mode /Developer is no longer exempt.
+- Remote playback (upstream #833): requests from a non-loopback client
+  are served through the LAN-facing media proxy at the address the
+  client connected on. In server mode that proxy listens on a fixed
+  port (11339) so it can be firewalled and port-mapped.
+- The web UI's WebSocket uses location.host instead of 127.0.0.1.
+- The player uses dash.js unless canPlayType answers "probably" for
+  DASH. Tizen answers "maybe", then fails on a manifest set as src.
+- Tizen remote keys: Back maps to Escape; Play/Pause, Fast-forward and
+  Rewind map to the player's Space, L and J (Tizen user agents only).
+- The desktop self-updater is skipped in server mode.
+- The Docker build for a server image without CEF, and the notice that
+  this is a modified copy (per the Source First License), live in the
+  grayjay-server repository next to these patches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Controllers/DetailsController.cs          |  32 +++-
+ Grayjay.ClientServer/GrayjayServer.cs         |  16 +-
+ Grayjay.ClientServer/Proxy/HttpProxy.cs       |   8 +-
+ Grayjay.ClientServer/ServerModeAuth.cs        | 164 ++++++++++++++++++
+ Grayjay.ClientServer/TokenMiddleware.cs       |   6 +-
+ Grayjay.Desktop.CEF/Program.cs                |   8 +-
+ .../player/VideoPlayerView/index.tsx          |   4 +-
+ Grayjay.Desktop.Web/src/index.tsx             |   1 +
+ .../src/state/StateWebsocket.tsx              |   2 +-
+ Grayjay.Desktop.Web/src/tvKeys.ts             |  55 ++++++
+ 10 files changed, 284 insertions(+), 12 deletions(-)
+ create mode 100644 Grayjay.ClientServer/ServerModeAuth.cs
+ create mode 100644 Grayjay.Desktop.Web/src/tvKeys.ts
+
+diff --git a/Grayjay.ClientServer/Controllers/DetailsController.cs b/Grayjay.ClientServer/Controllers/DetailsController.cs
+index 5ea52e4..4ae8d72 100644
+--- a/Grayjay.ClientServer/Controllers/DetailsController.cs
++++ b/Grayjay.ClientServer/Controllers/DetailsController.cs
+@@ -1121,6 +1121,28 @@ namespace Grayjay.ClientServer.Controllers
+                     ((audio != null && EnsureVideo(state).Video is UnMuxedVideoDescriptor unmuxed) ? Array.IndexOf(unmuxed.AudioSources, audio) : -1) :
+                     ((audio != null) ? EnsureLocal(state).AudioSources.IndexOf((LocalAudioSource)audio) : -1)
+             );
++        /// <summary>
++        /// A player on another device (the UI opened from a server-mode instance) can't reach the loopback
++        /// media proxy, so requests that arrive from a remote address are served through the LAN-facing proxy,
++        /// at the address the client used to reach this server. Local requests keep the settings they asked for.
++        /// </summary>
++        private bool IsRemoteRequest()
++        {
++            var remote = HttpContext?.Connection.RemoteIpAddress;
++            return remote != null && !IPAddress.IsLoopback(remote);
++        }
++
++        private ProxySettings RequestProxySettings(bool isLoopback)
++        {
++            if (!IsRemoteRequest())
++                return new ProxySettings(isLoopback);
++
++            var local = HttpContext.Connection.LocalIpAddress!;
++            if (local.IsIPv4MappedToIPv6)
++                local = local.MapToIPv4();
++            return new ProxySettings(false, proxyAddress: local);
++        }
++
+         [HttpGet]
+         public async Task<IActionResult> SourceDash(int videoIndex, int audioIndex, int subtitleIndex, bool videoIsLocal = false, bool audioIsLocal = false, bool subtitleIsLocal = false, bool isLoopback = true, string? tag = null)
+         {
+@@ -1132,7 +1154,7 @@ namespace Grayjay.ClientServer.Controllers
+             }
+             try
+             {
+-                (var taskGenerateSourceDash, var promiseMetadata) = GenerateSourceDash(state, videoIndex, audioIndex, subtitleIndex, videoIsLocal, audioIsLocal, subtitleIsLocal, new ProxySettings(isLoopback));
++                (var taskGenerateSourceDash, var promiseMetadata) = GenerateSourceDash(state, videoIndex, audioIndex, subtitleIndex, videoIsLocal, audioIsLocal, subtitleIsLocal, RequestProxySettings(isLoopback));
+                 if(!taskGenerateSourceDash.IsCompleted && promiseMetadata != null)
+                     StateWebsocket.VideoLoader("", promiseMetadata.EstimateDuration, state.WindowID, tag);
+                 var dash = await taskGenerateSourceDash;
+@@ -1428,7 +1450,7 @@ namespace Grayjay.ClientServer.Controllers
+         private async Task<IActionResult> SourceDashUrlInternal(int videoIndex, int subtitleIndex, bool subtitleIsLocal, bool isLoopback, bool retried)
+         {
+             var state = this.State();
+-            var proxySettings = new ProxySettings(isLoopback);
++            var proxySettings = RequestProxySettings(isLoopback);
+             try
+             {
+                 return Content(await GetOrGenerateSourceDashUrl(state, videoIndex, subtitleIndex, subtitleIsLocal, proxySettings), "application/dash+xml");
+@@ -1935,7 +1957,7 @@ namespace Grayjay.ClientServer.Controllers
+         private async Task<IActionResult> SourceDashWidevineUrlInternal(int videoIndex, int audioIndex, bool isLoopback, bool retried)
+         {
+             var state = this.State();
+-            var proxySettings = new ProxySettings(isLoopback);
++            var proxySettings = RequestProxySettings(isLoopback);
+             var generation = state.DetailsState.CachedDashGeneration;
+             var cachedTask = state.DetailsState.GetCachedDashTask(videoIndex, audioIndex, -1, false, proxySettings);
+             if (cachedTask != null)
+@@ -2328,7 +2350,7 @@ namespace Grayjay.ClientServer.Controllers
+         [HttpGet]
+         public async Task<IActionResult> SourceHLS(int videoIndex = -1, int audioIndex = -1, int subtitleIndex = -1, bool subtitleIsLocal = false, bool isLoopback = true, string? modifierId = null)
+         {
+-            return Content(await GenerateSourceHLS(this.State(), videoIndex, audioIndex, subtitleIndex, subtitleIsLocal, new ProxySettings(isLoopback), modifierId), "application/x-mpegurl");
++            return Content(await GenerateSourceHLS(this.State(), videoIndex, audioIndex, subtitleIndex, subtitleIsLocal, RequestProxySettings(isLoopback), modifierId), "application/x-mpegurl");
+         }
+ 
+         public static async Task<string> GenerateSourceHLS(WindowState state, int videoManifest, int audioManifest, int subtitleIndex, bool subtitleIsLocal, ProxySettings? proxySettings = null, string? modifierId = null)
+@@ -2599,7 +2621,7 @@ namespace Grayjay.ClientServer.Controllers
+             var state = this.State();
+             var video = EnsureVideoSelection(state, url);
+             var local = state.DetailsState.VideoLocal;
+-            var descriptor = await GenerateSourceProxy(state, videoIndex, audioIndex, subtitleIndex, videoIsLocal, audioIsLocal, subtitleIsLocal, null, tag);
++            var descriptor = await GenerateSourceProxy(state, videoIndex, audioIndex, subtitleIndex, videoIsLocal, audioIsLocal, subtitleIsLocal, IsRemoteRequest() ? RequestProxySettings(true) : null, tag);
+             if (!ReferenceEquals(video, state.DetailsState.VideoLoaded) || !ReferenceEquals(local, state.DetailsState.VideoLocal))
+                 throw new BadHttpRequestException("Source selection is obsolete", StatusCodes.Status409Conflict);
+             var (sourceVideo, sourceAudio, _) = GetSources(state, videoIndex, audioIndex, subtitleIndex, videoIsLocal, audioIsLocal, subtitleIsLocal);
+diff --git a/Grayjay.ClientServer/GrayjayServer.cs b/Grayjay.ClientServer/GrayjayServer.cs
+index f99d5c1..72b6469 100644
+--- a/Grayjay.ClientServer/GrayjayServer.cs
++++ b/Grayjay.ClientServer/GrayjayServer.cs
+@@ -3,6 +3,7 @@ using Grayjay.ClientServer.ExceptionHandlers;
+ using Grayjay.ClientServer.Proxy;
+ using Grayjay.ClientServer.States;
+ using Grayjay.ClientServer.WebSockets;
++using Grayjay.ClientServer.Constants;
+ using System.Diagnostics;
+ using Microsoft.Extensions.FileProviders;
+ using Grayjay.Desktop.POC;
+@@ -33,6 +34,8 @@ namespace Grayjay.ClientServer
+         public string? BaseUrl { get; private set; } = null;
+ 
+         public bool UseTokenSecurity { get; private set; } = true;
++        public const int ServerModePort = 11338;
++        public const int ServerModeMediaProxyPort = 11339;
+         private ConcurrentDictionary<string, string> _tokens = new ConcurrentDictionary<string, string>();
+ 
+         public GrayjayServer(IWindowProvider windowProvider = null, bool isHeadlessMode = false, bool isServerMode = false, bool tokenSecurity = true)
+@@ -56,8 +59,9 @@ namespace Grayjay.ClientServer
+             {
+                 if (ServerMode)
+                 {
+-                    Logger.Info<GrayjayServer>("Running in Server mode, listening to all ips on port 11338");
+-                    serverOptions.Listen(IPAddress.Any, 11338);
++                    Logger.Info<GrayjayServer>($"Running in Server mode, listening to all ips on port {ServerModePort} (media proxy on {ServerModeMediaProxyPort})");
++                    serverOptions.Listen(IPAddress.Any, ServerModePort);
++                    HttpProxy.AnyAddressPort = ServerModeMediaProxyPort;
+                 }
+                 else
+                     serverOptions.Listen(IPAddress.Loopback, 0);
+@@ -82,6 +86,14 @@ namespace Grayjay.ClientServer
+             _app = builder.Build();
+ 
+             _app.UseExceptionHandler(o => { });
++            if (ServerMode && UseTokenSecurity)
++            {
++                ServerModeAuth.LoadOrCreateToken(Directories.Base);
++                Logger.i(nameof(GrayjayServer), ServerModeAuth.TokenFromEnvironment
++                    ? $"Server mode access token taken from {ServerModeAuth.TokenEnvironmentVariable}."
++                    : $"Server mode access token {(ServerModeAuth.TokenCreated ? "created in" : "read from")} {ServerModeAuth.TokenFilePath}.");
++                _app.UseMiddleware<ServerModeAuthMiddleware>();
++            }
+             _app.UseWebSockets();
+             _app.UseRouting();
+             _app.MapControllers();
+diff --git a/Grayjay.ClientServer/Proxy/HttpProxy.cs b/Grayjay.ClientServer/Proxy/HttpProxy.cs
+index 5e5104d..4038740 100644
+--- a/Grayjay.ClientServer/Proxy/HttpProxy.cs
++++ b/Grayjay.ClientServer/Proxy/HttpProxy.cs
+@@ -86,6 +86,12 @@ namespace Grayjay.ClientServer.Proxy
+         private static object _lockObject = new object();
+         private static HttpProxy? _httpProxyLoopback = null;
+         private static HttpProxy? _httpProxy = null;
++
++        /// <summary>
++        /// Port of the LAN-facing proxy. 0 picks a free port. Server mode fixes it, because remote players
++        /// fetch media from it directly, so it has to be reachable through firewalls and container port maps.
++        /// </summary>
++        public static int AnyAddressPort { get; set; } = 0;
+         internal HttpProxyRegistryEntry _liveChatProxy;
+ 
+         public static HttpProxy Get(bool loopback = true)
+@@ -105,7 +111,7 @@ namespace Grayjay.ClientServer.Proxy
+                 {
+                     if (_httpProxy == null)
+                     {
+-                        _httpProxy = new HttpProxy(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
++                        _httpProxy = new HttpProxy(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, AnyAddressPort));
+                         _httpProxy.Start();
+                     }
+                     return _httpProxy;
+diff --git a/Grayjay.ClientServer/ServerModeAuth.cs b/Grayjay.ClientServer/ServerModeAuth.cs
+new file mode 100644
+index 0000000..cfbc7fd
+--- /dev/null
++++ b/Grayjay.ClientServer/ServerModeAuth.cs
+@@ -0,0 +1,164 @@
++using System.Security.Cryptography;
++using System.Text;
++using Grayjay.Desktop.POC;
++
++namespace Grayjay.ClientServer
++{
++    /// <summary>
++    /// Access control for --server mode.
++    ///
++    /// In UI mode the CEF window gets a per-window `_token` header through a request modifier.
++    /// In server mode the UI is opened by a remote browser (for example a TV), which can't be given
++    /// that header. Server mode therefore uses one long-lived secret instead. It is read from
++    /// GRAYJAY_SERVER_TOKEN, or from the "server_token" file in the data directory, which is created
++    /// on first start with owner-only permissions. A browser pairs once through /pair, which trades
++    /// the secret for an HttpOnly, SameSite=Strict cookie. Every request, static files and the
++    /// WebSocket included, then needs that cookie.
++    /// </summary>
++    public static class ServerModeAuth
++    {
++        public const string CookieName = "grayjay_server_token";
++        public const string PairPath = "/pair";
++        public const string TokenEnvironmentVariable = "GRAYJAY_SERVER_TOKEN";
++        public const string TokenFileName = "server_token";
++        public const string AuthorizedItemKey = "Grayjay.ServerModeAuthorized";
++        private const int MinimumTokenLength = 32;
++
++        private static byte[]? _tokenBytes;
++
++        public static string? TokenFilePath { get; private set; }
++        public static bool TokenFromEnvironment { get; private set; }
++        public static bool TokenCreated { get; private set; }
++
++        public static void LoadOrCreateToken(string baseDirectory)
++        {
++            string? token = Environment.GetEnvironmentVariable(TokenEnvironmentVariable)?.Trim();
++            TokenFromEnvironment = !string.IsNullOrEmpty(token);
++            TokenFilePath = Path.Combine(baseDirectory, TokenFileName);
++
++            if (!TokenFromEnvironment)
++            {
++                if (File.Exists(TokenFilePath))
++                    token = File.ReadAllText(TokenFilePath).Trim();
++
++                if (string.IsNullOrEmpty(token))
++                {
++                    token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
++                    var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
++                    if (!OperatingSystem.IsWindows())
++                        options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
++                    using (var stream = new FileStream(TokenFilePath, options))
++                    using (var writer = new StreamWriter(stream))
++                        writer.Write(token);
++                    TokenCreated = true;
++                }
++            }
++
++            if (token!.Length < MinimumTokenLength)
++                throw new InvalidOperationException($"The server token must be at least {MinimumTokenLength} characters long.");
++
++            _tokenBytes = Encoding.UTF8.GetBytes(token);
++        }
++
++        public static bool IsValid(string? candidate)
++        {
++            if (_tokenBytes == null || string.IsNullOrEmpty(candidate))
++                return false;
++            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(candidate), _tokenBytes);
++        }
++
++        public static bool IsAuthorized(HttpContext context) => IsValid(context.Request.Cookies[CookieName]);
++    }
++
++    /// <summary>
++    /// Runs first in the pipeline in server mode, ahead of static files, the WebSocket branch and
++    /// every controller, so nothing is reachable without pairing. The /Developer pages, which
++    /// UI mode leaves open on loopback, are protected here too: they can load plugin code.
++    /// </summary>
++    public class ServerModeAuthMiddleware
++    {
++        private readonly RequestDelegate _next;
++
++        public ServerModeAuthMiddleware(RequestDelegate next)
++        {
++            _next = next;
++        }
++
++        public async Task InvokeAsync(HttpContext context)
++        {
++            if (context.Request.Path.Equals(ServerModeAuth.PairPath, StringComparison.OrdinalIgnoreCase))
++            {
++                await HandlePairAsync(context);
++                return;
++            }
++
++            if (ServerModeAuth.IsAuthorized(context))
++            {
++                context.Items[ServerModeAuth.AuthorizedItemKey] = true;
++                await _next(context);
++                return;
++            }
++
++            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
++            context.Response.Headers.CacheControl = "no-store";
++            if (HttpMethods.IsGet(context.Request.Method) && context.Request.Headers.Accept.ToString().Contains("text/html"))
++                await WriteHtmlAsync(context, "Not paired",
++                    "<h1>This Grayjay server needs pairing</h1>" +
++                    "<p>Open <code>/pair?token=&lt;token&gt;</code> on this server once from this browser. " +
++                    "The token is in the <code>server_token</code> file in the server's Grayjay data directory.</p>");
++        }
++
++        private static async Task HandlePairAsync(HttpContext context)
++        {
++            string? token;
++            if (HttpMethods.IsPost(context.Request.Method) && context.Request.HasFormContentType)
++                token = (await context.Request.ReadFormAsync())["token"];
++            else if (HttpMethods.IsGet(context.Request.Method))
++                token = context.Request.Query["token"];
++            else
++            {
++                context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
++                return;
++            }
++
++            context.Response.Headers.CacheControl = "no-store";
++            context.Response.Headers["Referrer-Policy"] = "no-referrer";
++
++            if (!ServerModeAuth.IsValid(token))
++            {
++                Logger.w(nameof(ServerModeAuth), $"Rejected a pairing attempt from {context.Connection.RemoteIpAddress}.");
++                await Task.Delay(TimeSpan.FromSeconds(1));
++                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
++                await WriteHtmlAsync(context, "Pairing failed", "<h1>Pairing failed</h1><p>The token is not valid for this server.</p>");
++                return;
++            }
++
++            context.Response.Cookies.Append(ServerModeAuth.CookieName, token!, new CookieOptions
++            {
++                HttpOnly = true,
++                SameSite = SameSiteMode.Strict,
++                Secure = context.Request.IsHttps,
++                Path = "/",
++                MaxAge = TimeSpan.FromDays(400),
++                IsEssential = true
++            });
++            Logger.i(nameof(ServerModeAuth), $"Paired a browser at {context.Connection.RemoteIpAddress}.");
++
++            // Navigate from this same-origin page rather than with a redirect: when pairing is opened
++            // from another origin (the TV app's file:// page), a redirect would still count as a
++            // cross-site navigation and the SameSite=Strict cookie would not be sent with it.
++            await WriteHtmlAsync(context, "Grayjay",
++                "<p>Paired. <a href=\"/web/index.html\">Continue</a></p>" +
++                "<script>location.replace('/web/index.html');</script>");
++        }
++
++        private static Task WriteHtmlAsync(HttpContext context, string title, string body)
++        {
++            context.Response.ContentType = "text/html; charset=utf-8";
++            return context.Response.WriteAsync(
++                $"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title>" +
++                "<style>body{background:#141414;color:#fff;font-family:sans-serif;padding:4em}code{color:#4ac}</style>" +
++                $"</head><body>{body}</body></html>");
++        }
++    }
++}
+diff --git a/Grayjay.ClientServer/TokenMiddleware.cs b/Grayjay.ClientServer/TokenMiddleware.cs
+index 91d17bd..f39933c 100644
+--- a/Grayjay.ClientServer/TokenMiddleware.cs
++++ b/Grayjay.ClientServer/TokenMiddleware.cs
+@@ -26,7 +26,11 @@ namespace Grayjay.ClientServer
+ 
+         public async Task InvokeAsync(HttpContext context)
+         {
+-            if (_server.UseTokenSecurity && !_excluded.Contains(context.Request.Path) && !_excludedPaths.Any(x=>context.Request.Path.StartsWithSegments(x)))
++            // In server mode ServerModeAuthMiddleware has already checked the pairing cookie, and nothing is
++            // exempt: the /Developer pages are only left open when the server listens on loopback.
++            bool authorizedByServerMode = _server.ServerMode && context.Items.ContainsKey(ServerModeAuth.AuthorizedItemKey);
++            bool exempt = !_server.ServerMode && (_excluded.Contains(context.Request.Path) || _excludedPaths.Any(x => context.Request.Path.StartsWithSegments(x)));
++            if (_server.UseTokenSecurity && !authorizedByServerMode && !exempt)
+             {
+                 string token = context.Request.Headers["_token"];
+                 if(token == null || !_server.HasToken(token))
+diff --git a/Grayjay.Desktop.CEF/Program.cs b/Grayjay.Desktop.CEF/Program.cs
+index 78ab090..7104867 100644
+--- a/Grayjay.Desktop.CEF/Program.cs
++++ b/Grayjay.Desktop.CEF/Program.cs
+@@ -448,6 +448,11 @@ namespace Grayjay.Desktop
+                     Debug.WriteLine("You disabled security (using --ignore-security, this may expose your Grayjay instance to remote invocation");
+                     Console.ResetColor();
+                 }
++                else if (isServer && !isHeadless)
++                {
++                    // Server mode is protected by the pairing token (see ServerModeAuth), so it no longer needs --ignore-security.
++                    Console.WriteLine("Server mode: browsers must pair with the server token before they can use this instance.");
++                }
+                 else
+                 {
+                     Console.ForegroundColor = ConsoleColor.Red;
+@@ -761,7 +766,8 @@ namespace Grayjay.Desktop
+             }).Start();
+             */
+ 
+-            if (GrayjaySettings.Instance.Notifications.AppUpdates)
++            // A server install is updated by whoever deploys it; the desktop updater would also replace a fork build.
++            if (GrayjaySettings.Instance.Notifications.AppUpdates && !isServer)
+             {
+                 StateWindow.WaitForReady(() =>
+                 {
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index 119ec04..a0aa502 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -1008,7 +1008,9 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                 };
+             }
+ 
+-            if (mediaType === 'application/dash+xml' && !videoElement.canPlayType(mediaType)) {
++            // Only a definite "probably" means the element plays a DASH manifest itself. Samsung Tizen answers
++            // "maybe", yet fails to open a manifest set as src, so anything less goes through dash.js.
++            if (mediaType === 'application/dash+xml' && videoElement.canPlayType(mediaType) !== 'probably') {
+                 dashPlayer = dashjs.MediaPlayer().create();
+                 const initializedStreamIds = new Set<string>();
+                 dashPlayer.updateSettings({
+diff --git a/Grayjay.Desktop.Web/src/index.tsx b/Grayjay.Desktop.Web/src/index.tsx
+index 7a3ff45..5898e06 100644
+--- a/Grayjay.Desktop.Web/src/index.tsx
++++ b/Grayjay.Desktop.Web/src/index.tsx
+@@ -1,4 +1,5 @@
+ /* @refresh reload */
++import './tvKeys';
+ import { render } from 'solid-js/web';
+ 
+ import './index.css';
+diff --git a/Grayjay.Desktop.Web/src/state/StateWebsocket.tsx b/Grayjay.Desktop.Web/src/state/StateWebsocket.tsx
+index 216e726..6e0bdb9 100644
+--- a/Grayjay.Desktop.Web/src/state/StateWebsocket.tsx
++++ b/Grayjay.Desktop.Web/src/state/StateWebsocket.tsx
+@@ -13,7 +13,7 @@ export interface WebSocketState {
+ 
+ function createState() {
+     console.log("Initializing WS");
+-    const socket = makeReconnectingWS(`ws://127.0.0.1:${window.location.port}/ws`, undefined);
++    const socket = makeReconnectingWS(`${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws`, undefined);
+     const state = createWSState(socket);
+ 
+     createEffect(() => {
+diff --git a/Grayjay.Desktop.Web/src/tvKeys.ts b/Grayjay.Desktop.Web/src/tvKeys.ts
+new file mode 100644
+index 0000000..3960c2e
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/tvKeys.ts
+@@ -0,0 +1,55 @@
++// Remote-control support for Samsung Tizen TVs, which open this UI from a Grayjay server.
++//
++// The focus navigation (FocusProvider) and the player shortcuts listen for keyboard keys, and the
++// arrow keys and Enter already arrive as such. The remote's Back and media keys do not, so they are
++// re-dispatched here as the keyboard keys the UI already understands. Nothing happens outside Tizen.
++
++type TizenInputDevice = { registerKeyBatch?: (keys: string[]) => void };
++
++const isTizen = typeof window !== "undefined"
++    && (/Tizen/i.test(navigator.userAgent) || "tizen" in window);
++
++// Keyed by keyCode, which Tizen documents for its remote keys.
++const REMAPPED_KEYS: Record<number, { key: string, code: string }> = {
++    10009: { key: "Escape", code: "Escape" },  // Back (XF86Back)
++    10252: { key: " ", code: "Space" },        // MediaPlayPause: the player toggles on Space
++    417: { key: "l", code: "KeyL" },           // MediaFastForward: the player seeks forward on L
++    412: { key: "j", code: "KeyJ" },           // MediaRewind: the player seeks back on J
++};
++
++// Media keys only reach the page once registered; Back, arrows and Enter always do.
++const MEDIA_KEYS_TO_REGISTER = ["MediaPlayPause", "MediaFastForward", "MediaRewind"];
++
++function redispatch(type: "keydown" | "keyup", ev: KeyboardEvent) {
++    // Events created here have keyCode 0, so they pass straight through this listener.
++    const mapped = REMAPPED_KEYS[ev.keyCode];
++    if (!mapped)
++        return;
++
++    ev.preventDefault();
++    ev.stopImmediatePropagation();
++    const target = (document.activeElement as HTMLElement | null) ?? document.body;
++    target.dispatchEvent(new KeyboardEvent(type, {
++        key: mapped.key,
++        code: mapped.code,
++        repeat: ev.repeat,
++        bubbles: true,
++        cancelable: true,
++        composed: true
++    }));
++}
++
++if (isTizen) {
++    try {
++        const inputDevice = (window as any).tizen?.tvinputdevice as TizenInputDevice | undefined;
++        inputDevice?.registerKeyBatch?.(MEDIA_KEYS_TO_REGISTER);
++    } catch (e) {
++        console.warn("Failed to register Tizen media keys", e);
++    }
++
++    // Registered on import, before FocusProvider mounts its own capture listener, so this one runs first.
++    window.addEventListener("keydown", (ev) => redispatch("keydown", ev), { capture: true });
++    window.addEventListener("keyup", (ev) => redispatch("keyup", ev), { capture: true });
++}
++
++export {};

@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:31:10 -0800
+Subject: [PATCH 2/3] Let a TV remote's arrow keys drive focus navigation
+
+Upstream keeps plain arrow-key navigation commented out: on a keyboard,
+only W/A/S/D, Tab and a gamepad move focus, so a Tizen remote's D-pad
+did nothing and OK pressed whatever held default focus (the sidebar
+toggle).
+
+- On TV remotes (isTvRemote, Tizen user agents) the arrows navigate
+  like a gamepad D-pad. Desktop keeps arrows for scrolling and the
+  player's shortcuts.
+- On TVs, Up/Down leave a text field, and Left/Right leave it once the
+  caret reaches that end.
+- When focus has fallen back to <body> (submitting a search replaces
+  the input), navigation resumes from the last focused element, or from
+  where it was on screen, instead of jumping to the first node.
+- tvKeys normalises arrow key names by keyCode for older engines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Grayjay.Desktop.Web/src/FocusProvider.tsx | 75 ++++++++++++++++++++++-
+ Grayjay.Desktop.Web/src/tvKeys.ts         | 10 ++-
+ 2 files changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/Grayjay.Desktop.Web/src/FocusProvider.tsx b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+index e83c963..99a17c5 100644
+--- a/Grayjay.Desktop.Web/src/FocusProvider.tsx
++++ b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+@@ -3,6 +3,7 @@ import { Direction, Press, FocusableOptions, ScopeOptions, uid, isVisible, isFoc
+ import { useLocation, useNavigate } from "@solidjs/router";
+ import { useVideo, VideoState } from "./contexts/VideoProvider";
+ import { createResourceDefault } from "./utility";
++import { isTvRemote } from "./tvKeys";
+ import { WindowBackend } from "./backend/WindowBackend";
+ 
+ type NodeId = string;
+@@ -316,6 +317,35 @@ export function FocusProvider(props: { children: JSX.Element }) {
+         return undefined;
+     }
+ 
++    // The element that last received focus, and where it was, so navigation can resume after focus falls back to <body>.
++    let lastFocusTarget: HTMLElement | null = null;
++    let lastFocusRect: DOMRect | null = null;
++
++    function nearestInDirection(scopeId: string, from: DOMRect, dir: Direction): NodeEntry | undefined {
++        if (dir !== 'up' && dir !== 'down' && dir !== 'left' && dir !== 'right') return undefined;
++        const cx = from.left + from.width / 2;
++        const cy = from.top + from.height / 2;
++        let best: NodeEntry | undefined;
++        let bestScore = Infinity;
++        for (const n of candidatesInScope(scopeId)) {
++            const r = rectOf(n);
++            const along = dir === 'down' ? r.top - from.bottom
++                : dir === 'up' ? from.top - r.bottom
++                : dir === 'right' ? r.left - from.right
++                : from.left - r.right;
++            if (along < -2) continue;
++            const across = (dir === 'up' || dir === 'down')
++                ? Math.abs(r.left + r.width / 2 - cx)
++                : Math.abs(r.top + r.height / 2 - cy);
++            const score = along + across * 2;
++            if (score < bestScore) {
++                bestScore = score;
++                best = n;
++            }
++        }
++        return best;
++    }
++
+     function currentFocused(): NodeEntry | undefined {
+         const el = document.activeElement as HTMLElement | null;
+         const node = findNodeFromElement(el);
+@@ -1165,7 +1195,7 @@ export function FocusProvider(props: { children: JSX.Element }) {
+     }
+ 
+     function navigateDirection(dir: Direction, inputSource: InputSource) {
+-        const focused = currentFocused();
++        let focused = currentFocused();
+         const scope = findScopeForNavigation();
+         if (!scope) return;
+ 
+@@ -1175,8 +1205,18 @@ export function FocusProvider(props: { children: JSX.Element }) {
+         setLastInputSource(inputSource);
+ 
+         if (!focused) {
+-            focusFirstInScope(scope.id, false, inputSource);
+-            return;
++            // Focus can fall back to <body>, for example when the search field blurs after a search is submitted.
++            // Carry on from where focus last was instead of jumping to the first node in the scope.
++            const recovered = lastFocusTarget?.isConnected ? findNodeFromElement(lastFocusTarget) : undefined;
++            if (recovered && recovered.scope === scope.id && isVisible(recovered.el)) {
++                focused = recovered;
++            } else {
++                // The element itself may be gone (a page change replaced it), so go from where it was on screen.
++                const next = lastFocusRect ? nearestInDirection(scope.id, lastFocusRect, dir) : undefined;
++                if (next) focusCandidate(next, dir, inputSource);
++                else focusFirstInScope(scope.id, false, inputSource);
++                return;
++            }
+         }
+ 
+         if ((focused.opts.onDirection?.(focused.el, dir, inputSource) ?? false) === true) return;
+@@ -1441,6 +1481,19 @@ export function FocusProvider(props: { children: JSX.Element }) {
+             return true;
+         }*/
+ 
++        // A TV remote has no other way out of a text field: Up/Down leave it, and Left/Right leave it
++        // once the caret reaches that end of the text.
++        if (isTvRemote && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
++            if (t.tagName === 'INPUT') return isNumericishInput(t as HTMLInputElement);
++            if (t.tagName === 'TEXTAREA') return textareaCanMove(t as HTMLTextAreaElement, e.key === 'ArrowUp' ? 'up' : 'down');
++            return true;
++        }
++        if (isTvRemote && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
++            if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
++                return !caretAtBoundary(t as HTMLInputElement | HTMLTextAreaElement, e.key === 'ArrowLeft' ? 'left' : 'right');
++            return true;
++        }
++
+         return true;
+     }
+ 
+@@ -1506,6 +1559,18 @@ export function FocusProvider(props: { children: JSX.Element }) {
+                 case 'ArrowDown': navigateDirection('down', "keyboard"); e.preventDefault(); e.stopPropagation(); break;
+                 case 'ArrowLeft': navigateDirection('left', "keyboard"); e.preventDefault(); e.stopPropagation(); break;
+                 case 'ArrowRight': navigateDirection('right', "keyboard"); e.preventDefault(); e.stopPropagation(); break;*/
++                case 'ArrowUp':
++                case 'ArrowDown':
++                case 'ArrowLeft':
++                case 'ArrowRight':
++                    // On desktop the arrows stay with scrolling and the player's shortcuts. On a TV remote they are
++                    // the D-pad, so they navigate the way a gamepad's D-pad does.
++                    if (isTvRemote && !editable) {
++                        navigateDirection(e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : 'right', "keyboard");
++                        e.preventDefault();
++                        e.stopPropagation();
++                    }
++                    break;
+                 case 'Enter':
+                 //case ' ':
+                     press('press', "keyboard");
+@@ -1657,6 +1722,10 @@ export function FocusProvider(props: { children: JSX.Element }) {
+     function onFocusIn(e: FocusEvent) {
+         const trap = topTrap();
+         const target = e.target as HTMLElement | null;
++        if (target && target !== document.body) {
++            lastFocusTarget = target;
++            lastFocusRect = target.getBoundingClientRect();
++        }
+ 
+         if (trap && target) {
+             const sid = resolveScopeId(target);
+diff --git a/Grayjay.Desktop.Web/src/tvKeys.ts b/Grayjay.Desktop.Web/src/tvKeys.ts
+index 3960c2e..9ba36f8 100644
+--- a/Grayjay.Desktop.Web/src/tvKeys.ts
++++ b/Grayjay.Desktop.Web/src/tvKeys.ts
+@@ -9,6 +9,9 @@ type TizenInputDevice = { registerKeyBatch?: (keys: string[]) => void };
+ const isTizen = typeof window !== "undefined"
+     && (/Tizen/i.test(navigator.userAgent) || "tizen" in window);
+ 
++/** True on a TV remote, where the arrow keys are the D-pad and must drive focus navigation. */
++export const isTvRemote = isTizen;
++
+ // Keyed by keyCode, which Tizen documents for its remote keys.
+ const REMAPPED_KEYS: Record<number, { key: string, code: string }> = {
+     10009: { key: "Escape", code: "Escape" },  // Back (XF86Back)
+@@ -20,9 +23,13 @@ const REMAPPED_KEYS: Record<number, { key: string, code: string }> = {
+ // Media keys only reach the page once registered; Back, arrows and Enter always do.
+ const MEDIA_KEYS_TO_REGISTER = ["MediaPlayPause", "MediaFastForward", "MediaRewind"];
+ 
++// The D-pad should already arrive as Arrow* keys; this only corrects older engines that name them differently.
++const ARROW_KEYS: Record<number, string> = { 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown" };
++
+ function redispatch(type: "keydown" | "keyup", ev: KeyboardEvent) {
+     // Events created here have keyCode 0, so they pass straight through this listener.
+-    const mapped = REMAPPED_KEYS[ev.keyCode];
++    const arrow = ARROW_KEYS[ev.keyCode];
++    const mapped = arrow ? (ev.key === arrow ? undefined : { key: arrow, code: arrow }) : REMAPPED_KEYS[ev.keyCode];
+     if (!mapped)
+         return;
+ 
+@@ -52,4 +59,3 @@ if (isTizen) {
+     window.addEventListener("keyup", (ev) => redispatch("keyup", ev), { capture: true });
+ }
+ 
+-export {};
