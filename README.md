@@ -121,7 +121,7 @@ In detail:
   - While the mini player is open, the sidebar leads with **Now Playing** (back to full screen) and **Stop Video**.
     Play/Pause also brings it back to full screen (resuming it if paused), and the mini player says so.
   - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.
-  - The key-hint box names the remote's OK and Back instead of keyboard keys, and makes way for the mini player.
+  - The key-hint box, which names keyboard and gamepad keys, is not shown.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
 ## Updating to a newer upstream
