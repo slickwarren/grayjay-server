@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 19:23:47 -0800
+Subject: [PATCH 4/4] Make the TV mini player reachable with a remote
+
+On a TV the D-pad could not select the mini player, so nothing led back
+to full screen, and while it was open Back closed the video from any
+page. On Tizen only:
+
+- While a video is minimized, the sidebar leads with Now Playing (back
+  to full screen) and Stop Video.
+- The remote's Play/Pause brings the mini player back to full screen,
+  and resumes it if it was paused. The mini player shows this.
+- Back keeps going back through pages, and only closes the mini player
+  on a top-level page.
+- Back in the sidebar goes back, unless the sidebar auto-expanded (focus
+  lands there when the video shrinks).
+- The key-hint box makes way for the mini player, which docks in the
+  same corner. Elsewhere it names the remote's OK and Back, and leaves
+  out the keyboard keys a remote doesn't have.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Grayjay.Desktop.Web/src/FocusProvider.tsx     | 15 ++++++---
+ .../components/ControllerOverlay/index.tsx    | 16 +++++++--
+ .../VideoDetailView/index.module.css          | 23 +++++++++++++
+ .../contentDetails/VideoDetailView/index.tsx  | 33 +++++++++++++++++++
+ .../src/components/menus/SideBar/index.tsx    | 16 +++++++--
+ 5 files changed, 95 insertions(+), 8 deletions(-)
+
+diff --git a/Grayjay.Desktop.Web/src/FocusProvider.tsx b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+index 588f7d7..bfe623e 100644
+--- a/Grayjay.Desktop.Web/src/FocusProvider.tsx
++++ b/Grayjay.Desktop.Web/src/FocusProvider.tsx
+@@ -1316,9 +1316,6 @@ export function FocusProvider(props: { children: JSX.Element }) {
+         } else if (state === VideoState.Maximized) {
+             video!.actions.setState(VideoState.Minimized);
+             return true;
+-        } else if (state === VideoState.Minimized) {
+-            video!.actions.closeVideo();
+-            return true;
+         }
+         
+         const rootPaths: string[] = [
+@@ -1339,7 +1336,17 @@ export function FocusProvider(props: { children: JSX.Element }) {
+             "/web/settings"
+         ];
+ 
+-        if (!rootPaths.some(v => v === location.pathname)) {
++        const isRootPath = rootPaths.some(v => v === location.pathname);
++
++        // Back closes the mini player. On a TV it keeps playing while you browse, so there Back keeps
++        // going back through pages and only closes it on a top-level page; the sidebar's Stop Video
++        // closes it from anywhere.
++        if (state === VideoState.Minimized && (!isTvRemote || isRootPath)) {
++            video!.actions.closeVideo();
++            return true;
++        }
++
++        if (!isRootPath) {
+             navigate(-1);
+             return true;
+         }
+diff --git a/Grayjay.Desktop.Web/src/components/ControllerOverlay/index.tsx b/Grayjay.Desktop.Web/src/components/ControllerOverlay/index.tsx
+index f1d6a99..fa8189a 100644
+--- a/Grayjay.Desktop.Web/src/components/ControllerOverlay/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/ControllerOverlay/index.tsx
+@@ -2,6 +2,8 @@ import { Component, For, Match, Show, Switch, createEffect, createMemo, createSi
+ 
+ import styles from './index.module.css';
+ import { useFocus } from '../../FocusProvider';
++import { useVideo, VideoState } from '../../contexts/VideoProvider';
++import { isTvRemote } from '../../tvKeys';
+ 
+ interface ControllerOverlayProps {
+ 
+@@ -15,11 +17,21 @@ const ControllerOverlay: Component<ControllerOverlayProps> = (props) => {
+     const colorDirection = "#88b3c9";
+ 
+     const focus = useFocus();
++    const video = useVideo();
+ 
+-    const isVisible$ = createMemo(() => focus?.getFocusedNode() && (focus?.getFocusedNode()?.opts.onPress || focus?.getFocusedNode()?.opts.onOptions || focus?.getFocusedNode()?.opts.onBack || focus?.getFocusedNode()?.opts.onDirection));
++    // On a TV the mini player docks in the same corner and carries its own hint, so this one makes way.
++    const isTvMiniPlayer$ = createMemo(() => isTvRemote && video?.state() === VideoState.Minimized);
++    const isVisible$ = createMemo(() => !isTvMiniPlayer$() && focus?.getFocusedNode() && (focus?.getFocusedNode()?.opts.onPress || focus?.getFocusedNode()?.opts.onOptions || focus?.getFocusedNode()?.opts.onBack || focus?.getFocusedNode()?.opts.onDirection));
+     return (
+         <Show when={isVisible$()}>
+-            <Show when={focus?.lastInputSource() === "keyboard"}>
++            <Show when={isTvRemote}>
++                {/* A TV remote has OK and Back, and none of the keyboard's option, action or WASD keys. */}
++                <div class={styles.container}>
++                    <Show when={focus?.getFocusedNode()?.opts.onPress !== undefined}><div class={styles.button}><div class={styles.buttonImage} style={"background: " + colorPress}>OK</div> {focus?.getFocusedNode()?.opts.onPressLabel ?? "Activate"}</div></Show>
++                    <Show when={focus?.getFocusedNode()?.opts.onBack !== undefined}><div class={styles.button}><div class={styles.buttonImage} style={"background: " + colorBack}>Back</div> {focus?.getFocusedNode()?.opts.onBackLabel ?? "Go back"}</div></Show>
++                </div>
++            </Show>
++            <Show when={!isTvRemote && focus?.lastInputSource() === "keyboard"}>
+                 <div class={styles.container}>
+                     <Show when={focus?.getFocusedNode()?.opts.onPress !== undefined}><div class={styles.button}><div class={styles.buttonImage} style={"background: " + colorPress}>Enter</div> {focus?.getFocusedNode()?.opts.onPressLabel ?? "Activate"}</div></Show>
+                     <Show when={focus?.getFocusedNode()?.opts.onOptions !== undefined}><div class={styles.button}><div class={styles.buttonImage} style={"background: " + colorOptions}>O</div> {focus?.getFocusedNode()?.opts.onOptionsLabel ?? "Options"}</div></Show>
+diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.module.css b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.module.css
+index 98a1826..4506c4a 100644
+--- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.module.css
++++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.module.css
+@@ -13,6 +13,29 @@
+     z-index: 2;
+ }
+ 
++/* TV only: tells the viewer how to get the mini player back, since the remote can't select it. */
++.tvMiniHint {
++    position: absolute;
++    left: 10px;
++    bottom: 10px;
++    z-index: 10;
++    display: flex;
++    align-items: center;
++    gap: 6px;
++    padding: 5px 10px;
++    border-radius: 6px;
++    background: rgba(0, 0, 0, 0.72);
++    color: white;
++    font-size: 14px;
++    line-height: 18px;
++    pointer-events: none;
++}
++
++.tvMiniHintKey {
++    width: 24px;
++    height: 14px;
++}
++
+ .minimize {
+     position: absolute;
+     top: 20px;
+diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+index be42cd7..b0979a8 100644
+--- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+@@ -86,6 +86,7 @@ import history from '../../../assets/icons/icon_nav_history.svg';
+ import { UmpFormatInfo } from "../../player/UmpPlayer/UmpPlayer";
+ import { DashAudioTrack, DashTrackSelection, DashVideoRepresentation, formatAudioTrackName, primarySubtag } from "../../player/VideoPlayerView/dashTracks";
+ import { CastingBackend } from "../../../backend/CastingBackend";
++import { isTvRemote } from "../../../tvKeys";
+ 
+ const SCOPE_ID = "video-detail-view";
+ 
+@@ -763,7 +764,9 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+         setVideoDimensions({ width: width, height: height });
+     };
+ 
++    let isPlayingNow = false;
+     const handleIsPlayingChanged = (isPlaying: boolean) => {
++        isPlayingNow = isPlaying;
+         if (isPlaying) {
+             console.info("Error counter reset because video is playing", errorCounter);
+             errorCounter = 0;
+@@ -785,6 +788,25 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+         return res;
+     });
+ 
++    // On a TV, the remote's Play/Pause brings the mini player back to full screen. A paused video also
++    // resumes, because the key goes on to the player, which toggles it. A playing video keeps playing.
++    if (isTvRemote) {
++        const restoreOnPlayPause = (ev: KeyboardEvent) => {
++            const target = ev.target as HTMLElement | null;
++            const typing = !!target && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA");
++            if (ev.key !== " " || ev.repeat || typing || video?.state() !== VideoState.Minimized || !video.video())
++                return;
++
++            video?.actions.setState(VideoState.Fullscreen);
++            if (isPlayingNow) {
++                ev.preventDefault();
++                ev.stopImmediatePropagation();
++            }
++        };
++        window.addEventListener("keydown", restoreOnPlayPause, { capture: true });
++        onCleanup(() => window.removeEventListener("keydown", restoreOnPlayPause, { capture: true }));
++    }
++
+     const shouldShowQueue = createMemo(() => {
+         const queueLength = video?.queue()?.length;
+         return queueLength !== undefined && queueLength > 1 ? true : false;
+@@ -2455,6 +2477,17 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+                     <ControllerOverlay />
+                 </div>
+             </Show>
++            <Show when={isTvRemote && isMinimized()}>
++                <div class={styles.tvMiniHint}>
++                    Press
++                    <svg class={styles.tvMiniHintKey} viewBox="0 0 28 16" aria-label="Play/Pause">
++                        <path d="M2 2v12l9-6z" fill="currentColor" />
++                        <rect x="15" y="2" width="3.5" height="12" fill="currentColor" />
++                        <rect x="21.5" y="2" width="3.5" height="12" fill="currentColor" />
++                    </svg>
++                    for full screen
++                </div>
++            </Show>
+         </div>
+     );
+ };
+diff --git a/Grayjay.Desktop.Web/src/components/menus/SideBar/index.tsx b/Grayjay.Desktop.Web/src/components/menus/SideBar/index.tsx
+index ed236c2..e057bd1 100644
+--- a/Grayjay.Desktop.Web/src/components/menus/SideBar/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/menus/SideBar/index.tsx
+@@ -25,6 +25,8 @@ import iconChevronDown from '../../../assets/icons/icon16_chevron_down.svg';
+ import iconPlus from '../../../assets/icons/icon24_add.svg';
+ import iconExitToApp from '../../../assets/icons/icon_exit_to_app.svg';
+ import iconFitScreen from '../../../assets/icons/fit_screen_24dp_E3E3E3_FILL0_wght300_GRAD0_opsz24.svg';
++import iconPlay from '../../../assets/icons/icon24_play.svg';
++import iconClose from '../../../assets/icons/icon24_close.svg';
+ import ScrollContainer from '../../containers/ScrollContainer';
+ import { SubscriptionsBackend } from '../../../backend/SubscriptionsBackend';
+ import SideBarCreator from '../SideBarCreator';
+@@ -39,6 +41,7 @@ import { Direction, FocusableOptions } from '../../../nav';
+ import { focusScope } from '../../../focusScope'; void focusScope;
+ import { focusable } from "../../../focusable"; void focusable;
+ import { useFocus } from '../../../FocusProvider';
++import { isTvRemote } from '../../../tvKeys';
+ 
+ export interface SideBarProps {
+   alwaysMinimized?: boolean;
+@@ -88,6 +91,10 @@ const SideBar: Component<SideBarProps> = (props: SideBarProps) => {
+   const isVisualCollapsed = createMemo(() => collapsed() && !autoExpanded());
+ 
+   const handleBackToHideAutoExpand = () => {
++    // On a TV, Back in the sidebar only folds it when it auto-expanded; otherwise it goes back as
++    // anywhere else. Focus lands in the sidebar when the video shrinks to the mini player.
++    if (isTvRemote && !autoExpanded())
++      return false;
+     setSuppressAutoExpand(true);
+     return true;
+   };
+@@ -142,18 +149,23 @@ const SideBar: Component<SideBarProps> = (props: SideBarProps) => {
+   const newWindowBtn: ButtonItem = { icon: iconPlus, name: 'New Window', action: () => WindowBackend.startWindow(), getSelected: createMemo(() => false) };
+   const closeWindowBtn: ButtonItem = { icon: iconExitToApp, name: 'Close', action: () => WindowBackend.closeWindow(), getSelected: createMemo(() => false) };
+   const maximizeVideoBtn: ButtonItem = { icon: iconFitScreen, name: 'Expand Video', action: () => video?.actions.setState(VideoState.Maximized), getSelected: createMemo(() => false) };
++  // On a TV the remote can't select the mini player, so while one is open the sidebar leads with it.
++  const nowPlayingBtn: ButtonItem = { icon: iconPlay, name: 'Now Playing', action: () => video?.actions.setState(VideoState.Fullscreen), getSelected: createMemo(() => false), styleText: { color: 'white' } };
++  const stopVideoBtn: ButtonItem = { icon: iconClose, name: 'Stop Video', action: () => video?.actions.closeVideo(), getSelected: createMemo(() => false) };
+   const delayBtn: ButtonItem = { icon: iconPlus, name: 'Delay', action: () => { WindowBackend.echo('test'); WindowBackend.delay(10000); }, getSelected: createMemo(() => false) };
+   const developerBtn: ButtonItem = { icon: iconLink, name: 'Developer', path: '/Developer/Index', getSelected: createMemo(() => location.pathname === '/Developer/Index'), onRightClick: () => LocalBackend.open(`http://${window.location.host}/Developer/Index`) };
+   
+   const topButtons$ = createMemo(() => {
+-    let list: ButtonItem[] = [homeBtn, subscriptionsBtn, creatorsBtn, playlistsBtn];
++    const tvMiniPlayer = isTvRemote && video?.state() === VideoState.Minimized && !!video.video();
++    let list: ButtonItem[] = tvMiniPlayer ? [nowPlayingBtn, stopVideoBtn] : [];
++    list.push(homeBtn, subscriptionsBtn, creatorsBtn, playlistsBtn);
+   
+     if (video?.watchLater()?.length) {
+       list.push(watchLaterBtn);
+     }
+   
+     list = list.concat([sourcesBtn, downloadsBtn, historyBtn, syncBtn]);
+-    if (focus?.isControllerMode() === true && video?.state() === VideoState.Minimized) {
++    if (!tvMiniPlayer && focus?.isControllerMode() === true && video?.state() === VideoState.Minimized) {
+       list.push(maximizeVideoBtn);
+     }
+ 

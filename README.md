@@ -97,6 +97,7 @@ It also gets the Watchtower label `com.centurylinklabs.watchtower.enable=false`,
 | [0001](patches/0001-Make-server-mode-usable-from-other-LAN-devices-TV-th.patch) | Secure, LAN-usable `--server` mode |
 | [0002](patches/0002-Let-a-TV-remote-s-arrow-keys-drive-focus-navigation.patch) | TV remote arrow keys drive focus navigation |
 | [0003](patches/0003-Let-a-TV-remote-drive-the-player-controls-and-submit.patch) | TV remote drives the player controls; the on-screen keyboard's Done key submits |
+| [0004](patches/0004-Make-the-TV-mini-player-reachable-with-a-remote.patch) | TV remote can get back to the mini player, or stop it, from anywhere |
 
 In detail:
 
@@ -116,7 +117,11 @@ In detail:
   - The on-screen keyboard's Done key submits like Enter.
   - The D-pad drives focus navigation like a gamepad, and Up/Down leave text fields.
   - In the player, the D-pad shows the controls, and Down selects the control bar: play/pause, and settings for quality and speed.
-    Each Back steps out one level: menu, control bar, fullscreen, then the details view.
+    Each Back steps out one level: menu, control bar, fullscreen, the details view, then the mini player.
+  - While the mini player is open, the sidebar leads with **Now Playing** (back to full screen) and **Stop Video**.
+    Play/Pause also brings it back to full screen (resuming it if paused), and the mini player says so.
+  - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.
+  - The key-hint box names the remote's OK and Back instead of keyboard keys, and makes way for the mini player.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
 ## Updating to a newer upstream
@@ -130,10 +135,10 @@ Try it first:
 If the patches still apply and the build works, pin that commit, then commit the change:
 
 ```bash
-git -C .build/Grayjay.Desktop rev-parse HEAD~3 > upstream.ref
+git -C .build/Grayjay.Desktop rev-parse HEAD~4 > upstream.ref
 ```
 
-(`HEAD~3` is the upstream commit under the three patches.)
+(`HEAD~4` is the upstream commit under the four patches.)
 
 If a patch no longer applies, rebase the patches in a full clone and export them again, as described below.
 
