@@ -1,0 +1,16 @@
+# A systemd user unit (systemctl --user), installed by `deploy.sh install-updater`, which also
+# replaces %h/grayjay-server with where this directory really is.
+[Unit]
+Description=Build and deploy the newest Grayjay release with the patches
+
+[Service]
+Type=oneshot
+ExecStart=%h/grayjay-server/scripts/auto-update.sh
+# Nice and the I/O class cover git and the deploy. The build itself runs in its own BuildKit
+# container, capped by BUILD_MEMORY (see deploy.sh), because docker builds run inside dockerd,
+# where this unit's limits do not reach.
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+StandardOutput=append:%h/grayjay-server/update.log
+StandardError=append:%h/grayjay-server/update.log

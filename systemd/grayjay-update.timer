@@ -1,0 +1,11 @@
+[Unit]
+Description=Update the Grayjay server from upstream early each morning
+
+[Timer]
+# Server-local time. The later runs are retries for when Grayjay was in use at the first one;
+# once the newest build is deployed, they only check upstream and log "Nothing new".
+OnCalendar=*-*-* 04..06:15:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -28,8 +28,8 @@ The patches fix exactly that and nothing else. The goals:
 `./deploy.sh` does everything, in this order:
 
 1. **Fetch upstream.** It clones or updates FUTO's [Grayjay.Desktop](https://gitlab.futo.org/videostreaming/Grayjay.Desktop)
-   in `.build/Grayjay.Desktop`, then checks out the commit pinned in [`upstream.ref`](upstream.ref), with submodules.
-   Anything left from a previous build is discarded first.
+   in `.build/Grayjay.Desktop`, then checks out what [`upstream.ref`](upstream.ref) names (normally the newest release), with submodules.
+   Anything left from a previous build is discarded first. When the image for that commit and these patches already exists, the build stops here.
 2. **Apply the patches.** It runs `git am --3way` with `patches/*.patch`, so the checkout ends up as upstream plus one commit per patch.
    If a patch doesn't apply, it stops there and says so.
 3. **Build the image.** It runs `docker build` with [`docker/Dockerfile`](docker/Dockerfile):
@@ -37,19 +37,25 @@ The patches fix exactly that and nothing else. The goals:
    - The embedded Chromium (CEF) is left out, since server mode never starts it, so the image contains no X11, GTK or Wayland libraries.
    - Only the Linux native libraries are fetched from Git LFS.
    - The image is tagged `grayjay-server:<upstream commit>-<patch set hash>`, so every build can be told apart and rolled back to.
-4. **Deploy.** It copies the image to your server over ssh (`docker save | ssh … docker load`), or uses it right here.
-   It then replaces the container on the same data volume and checks that unpaired requests are refused.
+4. **Deploy.** It copies this directory and the image to your server over ssh (`docker save | ssh … docker load`), or uses them right here.
+   Then, on the server:
+   - It backs up the data volume while the container is stopped.
+   - It replaces the container, on the same data volume.
+   - It checks the new container: unpaired requests get 401, a paired client gets this image's UI, the license state and the number of enabled plugins are unchanged, and there are no restarts.
+   - If a check fails, it restores the backup, starts the previous image again, and says ROLLED BACK.
 
 ```
 FUTO upstream ──clone──▶ .build/Grayjay.Desktop ──git am patches/──▶ docker build ──ssh──▶ server
-   (pinned in upstream.ref)                                                         container "grayjay"
-                                                                                    + volume "grayjay-data"
+  (newest release,                                                                  container "grayjay"
+   per upstream.ref)                                                                + volume "grayjay-data"
 ```
+
+The server can also do all of this by itself each morning: see [Automatic updates](#automatic-updates).
 
 ## Quick start
 
-You need git, Docker (with BuildKit), and about 5 GB of free disk for the build.
-The server needs Docker and ssh access from the machine you build on.
+You need git, rsync, Docker (with BuildKit), and about 5 GB of free disk for the build.
+The server needs Docker, rsync, curl and ssh access from the machine you build on.
 
 ```bash
 cp deploy.env.example deploy.env    # set DEPLOY_HOST, e.g. you@192.168.1.100
@@ -68,10 +74,16 @@ To pair a regular browser instead, open `http://<server>:11338/pair?token=<token
 Individual steps:
 
 - `./deploy.sh build` only builds the image.
-- `./deploy.sh deploy` only deploys the image from the last build.
+- `./deploy.sh deploy` only deploys the image from the last build (`--image <tag>` deploys another one, such as an older one to roll back to).
+- `./deploy.sh tag` prints the tag a build would make now, without building.
+- `./deploy.sh in-use` says whether someone is using Grayjay on the server right now.
+- `./deploy.sh install-updater` sets up [automatic updates](#automatic-updates) on the server.
 - `./deploy.sh --help` lists the options.
 
 Leaving `DEPLOY_HOST` empty runs the container on the build machine itself.
+
+A deploy waits when someone may be watching. It refuses while the TV (`TV_HOST`) is on with Grayjay on screen, or while the media proxy has sent video in the last minute.
+`--now` deploys anyway.
 
 ### Settings
 
@@ -83,12 +95,62 @@ Set these in `deploy.env` (git-ignored), or in the environment:
 | `CONTAINER_NAME` | `grayjay` | container to replace |
 | `DATA_VOLUME` | `grayjay-data` | Docker volume with Grayjay's data: settings, plugins, pairing token, license |
 | `IMAGE_NAME` | `grayjay-server` | image repository name |
-| `UPSTREAM_REF` | contents of `upstream.ref` | upstream commit, tag or branch; `--upstream <ref>` overrides it per run |
+| `TV_HOST` | *(empty)* | the TV's address. Deploys wait while it is on with Grayjay on screen. Empty: only check for video playing |
+| `TV_APP_ID` | `Pq4pztytHO.Grayjay` | the TV app's id, as the TV's API (port 8001) knows it |
+| `UPSTREAM_REF` | contents of `upstream.ref` | `release`, `master`, or a commit or tag (see [Which upstream gets built](#which-upstream-gets-built)); `--upstream <ref>` overrides it per run |
 | `UPSTREAM_URL` | FUTO's GitLab | upstream repository |
 | `BUILD_DIR` | `.build/Grayjay.Desktop` | where the upstream checkout lives |
+| `BUILD_MEMORY` | *(empty: no cap)* | memory cap for the build, such as `4g`. The build then runs in a BuildKit container of its own, `<IMAGE_NAME>-builder` |
+| `REMOTE_DIR` | `grayjay-server` | the server's copy of this directory, relative to the ssh user's home |
+| `KEEP_IMAGES` | `3` | images (tagged `<upstream>-<patches>`) a deploy keeps on the server, the running one included |
+| `KEEP_BACKUPS` | `5` | data volume backups a deploy keeps |
+| `BACKUP_DIR` | `backups/` next to `deploy.sh` | where those backups go, on the server |
 
 The container runs with `--network host`. The TV must reach the UI on port 11338 and the media proxy on 11339, and casting discovery needs it too.
 It also gets the Watchtower label `com.centurylinklabs.watchtower.enable=false`, so Watchtower never swaps it for an unrelated image of the same name.
+
+## Automatic updates
+
+The server can keep itself up to date. Early each morning, a systemd timer checks upstream. When upstream has a new release, the timer builds it with the patches and swaps the container.
+To set it up, run this once from the machine you deploy from:
+
+```bash
+./deploy.sh install-updater
+```
+
+That does three things on `DEPLOY_HOST`:
+- It copies this directory to `~/grayjay-server`. Every deploy keeps that copy current.
+- It writes that copy's `deploy.env`, which deploys to the server itself and carries over `TV_HOST`, with a 4 GB `BUILD_MEMORY`.
+- It enables a systemd *user* timer, `grayjay-update.timer`, which needs no root.
+  It runs without anyone logged in only if lingering is on (`loginctl enable-linger`), and `install-updater` warns when it is off.
+
+Each run:
+
+- **Runs at 04:15, 05:15 and 06:15**, server time. The later two are retries for when Grayjay was in use. Once the newest build is running, they just log "Nothing new".
+- **Builds what [`upstream.ref`](upstream.ref) names**, normally upstream's newest release, with the patches the server was last given. If the container already runs that image, nothing happens.
+  A newer upstream deployed by hand (`--upstream master`, say) is left alone until the release catches up.
+- **Waits while someone may be watching.** That means the TV is on with Grayjay on screen, or the media proxy sent video in the last minute. The next run tries again.
+  A TV that is off or in standby doesn't count, even with Grayjay open in the background.
+- **Builds in a BuildKit container of its own.** It is capped at `BUILD_MEMORY` and has low CPU priority, so a build can't starve anything else on the server.
+  Its build cache is kept under 8 GB, apart from all other Docker builds.
+  On 8 CPUs the build's own memory peaked at 1.4 GB. The rest of a cap fills with page cache, which the kernel reclaims, and the build passes under 4 GB.
+- **Deploys like `./deploy.sh` does.** That includes the backup, the checks, and the rollback when a check fails.
+- **Cleans up after a deploy:** the newest 3 images stay (including the running one) and the newest 5 backups. Tags made by hand and `latest` are never removed.
+- **Fails safe.** If a patch no longer applies to a new release, or the build fails, the run fails and the old container keeps running.
+
+To check on it, on the server:
+
+```bash
+tail -n 30 ~/grayjay-server/update.log
+systemctl --user list-timers grayjay-update.timer
+systemctl --user start grayjay-update.service            # run once now; it still waits while Grayjay is in use
+systemctl --user disable --now grayjay-update.timer      # turn it off
+```
+
+Nothing announces a failure beyond that log and `systemctl --user --failed`.
+
+The server builds the patches it was last given, so changed patches still reach it through `./deploy.sh`.
+`install-updater` refuses to hand over patches that are not deployed yet, because the next run would deploy them on its own. `--now` overrides that.
 
 ## What the patches change
 
@@ -124,23 +186,22 @@ In detail:
   - The key-hint box, which names keyboard and gamepad keys, is not shown.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
-## Updating to a newer upstream
+## Which upstream gets built
 
-Try it first:
+[`upstream.ref`](upstream.ref) names it:
+
+- `release` (the default): upstream's newest release. Upstream tags its releases with plain numbers; release 25 is commit 84bd279, from December 2026.
+- `master`: upstream's latest commit.
+- A commit or a tag: that one, pinned. Automatic updates then have nothing new to build.
+
+`--upstream <ref>` overrides it for one run. For example, to see whether the patches still fit upstream's latest code:
 
 ```bash
 ./deploy.sh build --upstream master
 ```
 
-If the patches still apply and the build works, pin that commit, then commit the change:
-
-```bash
-git -C .build/Grayjay.Desktop rev-parse HEAD~4 > upstream.ref
-```
-
-(`HEAD~4` is the upstream commit under the four patches.)
-
 If a patch no longer applies, rebase the patches in a full clone and export them again, as described below.
+Until then, a pin to the last release they fit (write its tag, such as `25`, into `upstream.ref`, then deploy) stops automatic updates from failing on the new one.
 
 ## Changing the patches
 
@@ -152,7 +213,8 @@ scripts/export-patches.sh .build/Grayjay.Desktop                # same upstream 
 scripts/export-patches.sh ~/src/Grayjay.Desktop my-branch <new-upstream-commit>   # after a rebase
 ```
 
-That rewrites `patches/` (one file per commit) and `upstream.ref`. Review the diff and commit it here.
+That rewrites `patches/`, one file per commit. It also rewrites `upstream.ref` when that pins a commit; a rule such as `release` stays.
+Review the diff and commit it here.
 Note that `deploy.sh build` resets `.build/Grayjay.Desktop` to upstream plus the patches, so export before building again.
 
 ## Running it safely
@@ -160,6 +222,7 @@ Note that `deploy.sh build` resets `.build/Grayjay.Desktop` to upstream plus the
 - **Firewall:** only the TV needs ports 11338 and 11339. With ufw, for example:
   `sudo ufw allow from <tv-ip> to any port 11338:11339 proto tcp`
 - **Rotating the token:** delete `server_token` from the data volume, restart the container, and rebuild the TV app with the new token.
+- **Backups hold secrets:** the volume backups in `backups/` contain the pairing token and the license. They are readable only by the deploying user (mode 0600, in a 0700 directory).
 - **Known limits:**
   - Traffic is plain HTTP on the LAN, including the token during pairing.
   - Media URLs on 11339 are unauthenticated capability URLs: random GUIDs, valid while registered.
