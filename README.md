@@ -160,6 +160,7 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0002](patches/0002-Let-a-TV-remote-s-arrow-keys-drive-focus-navigation.patch) | TV remote arrow keys drive focus navigation |
 | [0003](patches/0003-Let-a-TV-remote-drive-the-player-controls-and-submit.patch) | TV remote drives the player controls; the on-screen keyboard's Done key submits |
 | [0004](patches/0004-Make-the-TV-mini-player-reachable-with-a-remote.patch) | TV remote can get back to the mini player, or stop it, from anywhere |
+| [0005](patches/0005-Make-captions-and-error-dialogs-work-on-a-TV.patch) | Captions work on remote players; on a TV, error dialogs show over the player and take the remote |
 
 In detail:
 
@@ -171,6 +172,11 @@ In detail:
 - **Remote playback.** Media requests from another device go through the LAN media proxy, at the address that device connected to.
   In server mode that proxy listens on a fixed port, 11339, so it can be firewalled.
 - **WebSocket host.** The UI connects to `location.host` instead of a hard-coded `127.0.0.1`.
+- **URLs the UI loads.** Server mode listens on `0.0.0.0`, and that address went into DASH manifests, for example for the caption file, so turning captions on failed on a remote player.
+  Those URLs now use the host the request came in on.
+  A caption file that still fails to download shows a notice, and the video keeps playing.
+- **One reload prompt at a time.** dash.js retries a failed file and reports every retry, and each report queued another "reload?" prompt, so every answer only brought up the next one.
+  Now one prompt is open at a time, and none comes back after a No for the same video.
 - **DASH on TVs.** The player only hands a DASH manifest to the native `<video>` when `canPlayType` answers "probably".
   Tizen answers "maybe" and then can't play it, so it gets dash.js.
 - **TV remote keys** (on Tizen only, in `src/tvKeys.ts`):
@@ -184,6 +190,7 @@ In detail:
     Play/Pause also brings it back to full screen (resuming it if paused), and the mini player says so.
   - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.
   - The key-hint box, which names keyboard and gamepad keys, is not shown.
+  - Full screen is the player's own full-screen layout, not the browser's fullscreen. The browser's put the player above every dialog and toast, so an error while a video loaded showed only a spinner, and the remote couldn't reach the dialog.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
 ## Which upstream gets built

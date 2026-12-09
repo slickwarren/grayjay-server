@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Tue, 08 Dec 2026 21:36:56 -0800
+Subject: [PATCH 5/5] Make captions and error dialogs work on a TV
+
+Turning captions on failed on the TV and left a reload prompt that No, Yes
+and Back could not get rid of.
+
+- Server mode listens on 0.0.0.0, and that address went into the DASH
+  manifest for the subtitle file. The TV cannot load it, and dash.js treated
+  the failure as fatal. URLs that the UI loads now use the scheme and host of
+  the request (GrayjayServer.ClientBaseUrl), which is the address the TV used.
+- A caption file that fails to download no longer stops playback: a toast
+  says so once, and the video keeps playing.
+- dash.js retries a failed file and reports every retry, and each report
+  queued another reload prompt, so every answer only brought up the next one.
+  Now one prompt is open at a time, and none comes back after a No for the
+  same source.
+- On TVs the player no longer uses the browser's fullscreen. It put the
+  player above every dialog and toast, so an error while a video loaded came
+  up unseen behind a spinning player, and the remote could not reach it. A TV
+  app already fills the screen, so full screen there is the player's own
+  fixed layout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Controllers/DetailsController.cs          | 10 +++----
+ Grayjay.ClientServer/GrayjayServer.cs         | 21 ++++++++++++++
+ .../contentDetails/VideoDetailView/index.tsx  | 24 ++++++++++++----
+ .../player/VideoPlayerView/index.module.css   |  9 ++++++
+ .../player/VideoPlayerView/index.tsx          | 28 +++++++++++++++++--
+ 5 files changed, 80 insertions(+), 12 deletions(-)
+
+diff --git a/Grayjay.ClientServer/Controllers/DetailsController.cs b/Grayjay.ClientServer/Controllers/DetailsController.cs
+index 4ae8d726c164fae7a7b03341321dba6bf9b47eeb..422b44628357a1eb42dae231b96078e9bae86eb6 100644
+--- a/Grayjay.ClientServer/Controllers/DetailsController.cs
++++ b/Grayjay.ClientServer/Controllers/DetailsController.cs
+@@ -1219,7 +1219,7 @@ namespace Grayjay.ClientServer.Controllers
+                 if (proxySettings != null && proxySettings.Value.ExposeLocalAsAny && proxySettings.Value.ProxyAddress != null && sourceVideo != null)
+                     videoUrl = $"http://{proxySettings.Value.ProxyAddress.ToUrlAddress()}:{GrayjayCastingServer.Instance.BaseUri!.Port}{LocalSourceUrl(state, "Video", ((LocalVideoSource)sourceVideo).FilePath, sourceVideo.Container)}";
+                 else if (sourceVideo != null)
+-                    videoUrl = $"{GrayjayServer.Instance.BaseUrl}{LocalSourceUrl(state, "Video", ((LocalVideoSource)sourceVideo).FilePath, sourceVideo.Container)}";
++                    videoUrl = $"{GrayjayServer.Instance.ClientBaseUrl}{LocalSourceUrl(state, "Video", ((LocalVideoSource)sourceVideo).FilePath, sourceVideo.Container)}";
+                 else
+                     videoUrl = null;
+             }
+@@ -1248,7 +1248,7 @@ namespace Grayjay.ClientServer.Controllers
+                 if (proxySettings != null && proxySettings.Value.ExposeLocalAsAny && proxySettings.Value.ProxyAddress != null && sourceAudio != null)
+                     audioUrl = $"http://{proxySettings.Value.ProxyAddress.ToUrlAddress()}:{GrayjayCastingServer.Instance.BaseUri!.Port}{LocalSourceUrl(state, "Audio", ((LocalAudioSource)sourceAudio).FilePath, sourceAudio.Container)}";
+                 else if (sourceAudio != null)
+-                    audioUrl = $"{GrayjayServer.Instance.BaseUrl}{LocalSourceUrl(state, "Audio", ((LocalAudioSource)sourceAudio).FilePath, sourceAudio.Container)}";
++                    audioUrl = $"{GrayjayServer.Instance.ClientBaseUrl}{LocalSourceUrl(state, "Audio", ((LocalAudioSource)sourceAudio).FilePath, sourceAudio.Container)}";
+                 else
+                     audioUrl = null;
+             }
+@@ -1277,7 +1277,7 @@ namespace Grayjay.ClientServer.Controllers
+                     if (proxySettings != null && proxySettings.Value.ExposeLocalAsAny && proxySettings.Value.ProxyAddress != null && sourceSubtitle != null)
+                         subtitleUrl = $"http://{proxySettings.Value.ProxyAddress.ToUrlAddress()}:{GrayjayCastingServer.Instance.BaseUri!.Port}{LocalSourceUrl(state, "Subtitle", ((LocalSubtitleSource)sourceSubtitle).FilePath, sourceSubtitle.Format ?? "text/vtt")}";
+                     else
+-                        subtitleUrl = $"{GrayjayServer.Instance.BaseUrl}{LocalSourceUrl(state, "Subtitle", ((LocalSubtitleSource)sourceSubtitle).FilePath, sourceSubtitle.Format ?? "text/vtt")}";
++                        subtitleUrl = $"{GrayjayServer.Instance.ClientBaseUrl}{LocalSourceUrl(state, "Subtitle", ((LocalSubtitleSource)sourceSubtitle).FilePath, sourceSubtitle.Format ?? "text/vtt")}";
+                 }
+                 else
+                 {
+@@ -1291,7 +1291,7 @@ namespace Grayjay.ClientServer.Controllers
+                                 : null;
+                         }
+                         else
+-                            subtitleUrl = $"{GrayjayServer.Instance.BaseUrl}/Details/StreamSubtitleFile?index={subtitleIndex}&windowId={state.WindowID}";
++                            subtitleUrl = $"{GrayjayServer.Instance.ClientBaseUrl}/Details/StreamSubtitleFile?index={subtitleIndex}&windowId={state.WindowID}";
+                     }
+                     else
+                     {
+@@ -3356,7 +3356,7 @@ namespace Grayjay.ClientServer.Controllers
+             if (proxySettings != null && proxySettings.Value.ExposeLocalAsAny && proxySettings.Value.ProxyAddress != null)
+                 return $"http://{proxySettings.Value.ProxyAddress.ToUrlAddress()}:{GrayjayCastingServer.Instance.BaseUri!.Port}";
+ 
+-            return GrayjayServer.Instance.BaseUrl;
++            return GrayjayServer.Instance.ClientBaseUrl;
+         }
+ 
+         internal static string BuildSubtitleUrl(WindowState state, int subtitleIndex, bool subtitleIsLocal, ProxySettings? proxySettings, string? modifierId = null)
+diff --git a/Grayjay.ClientServer/GrayjayServer.cs b/Grayjay.ClientServer/GrayjayServer.cs
+index 72b64690bb2d8e42975793bc65577bef29d4be00..c450ed39044fb99285f13ac930aef5f617079691 100644
+--- a/Grayjay.ClientServer/GrayjayServer.cs
++++ b/Grayjay.ClientServer/GrayjayServer.cs
+@@ -33,6 +33,19 @@ namespace Grayjay.ClientServer
+         public Uri? BaseUri { get; private set; } = null;
+         public string? BaseUrl { get; private set; } = null;
+ 
++        private static readonly AsyncLocal<string?> _requestOrigin = new AsyncLocal<string?>();
++
++        /// <summary>
++        /// The origin for URLs that the UI loads, such as the subtitle file in a DASH manifest. In server mode
++        /// BaseUrl is http://0.0.0.0:11338, which no browser can load, so these URLs use the scheme and host
++        /// that the current request came in on: the address the TV itself used.
++        /// </summary>
++        public string? ClientBaseUrl => (ServerMode ? _requestOrigin.Value : null) ?? BaseUrl;
++
++        /// <summary>Records the current request's origin for ClientBaseUrl, for the rest of that request.</summary>
++        public static void SetRequestOrigin(HttpContext context) =>
++            _requestOrigin.Value = $"{context.Request.Scheme}://{context.Request.Host.Value}";
++
+         public bool UseTokenSecurity { get; private set; } = true;
+         public const int ServerModePort = 11338;
+         public const int ServerModeMediaProxyPort = 11339;
+@@ -86,6 +99,14 @@ namespace Grayjay.ClientServer
+             _app = builder.Build();
+ 
+             _app.UseExceptionHandler(o => { });
++            if (ServerMode)
++            {
++                _app.Use(async (context, next) =>
++                {
++                    SetRequestOrigin(context);
++                    await next(context);
++                });
++            }
+             if (ServerMode && UseTokenSecurity)
+             {
+                 ServerModeAuth.LoadOrCreateToken(Directories.Base);
+diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+index b0979a861b87b3927099dc054f7b05b3602a163d..b4a4bd880d3e0b63a1ac7a4a2d189915c0855f4e 100644
+--- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+@@ -120,6 +120,8 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+     let errorCounter: number = 0;
+     let licenseConflictReloaded = false;
+     let attestationReloaded = false;
++    let reloadPromptOpen = false;
++    let reloadDeclinedFor: SourceSelected | undefined;
+     let freshClientForUrl: string | undefined;
+     let preserveUmpSelection = false;
+     const video = useVideo();
+@@ -545,13 +547,25 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+                 message = "DRM playback failed. Reload to try again?";
+             }
+             setTimeout(() => {
+-                if (videoSource$() !== erroredSource) {
++                // One prompt at a time, and none after a No for this source: an error that repeats would
++                // otherwise queue a prompt per repeat, so that every answer, Back included, brought up the next one.
++                if (videoSource$() !== erroredSource || reloadPromptOpen || reloadDeclinedFor === erroredSource) {
+                     return;
+                 }
+-                UIOverlay.overlayConfirm(
+-                    { yes: () => reloadMedia() },
+-                    message
+-                );
++                reloadPromptOpen = true;
++                let reload = false;
++                UIOverlay.dialog({
++                    title: "Please confirm",
++                    description: message,
++                    buttons: [
++                        { title: "No", onClick: () => { }, style: "none" },
++                        { title: "Yes", onClick: () => { reload = true; reloadMedia(); }, style: "primary" }
++                    ]
++                }).finally(() => {
++                    reloadPromptOpen = false;
++                    if (!reload)
++                        reloadDeclinedFor = erroredSource;
++                });
+             }, 0);
+         } else {
+             if (errorCounter < 2) {
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
+index fd6d8290ddadb84391f8e4086de0a52b1a0cc465..64980234b90376249a5e49c1982c4f0e43a6a10c 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
+@@ -22,6 +22,15 @@
+     outline: 0px;
+ }
+ 
++/* TV only: full screen without the browser's fullscreen (see syncFullscreenToDom). Covers the page, and stays
++   under dialogs and toasts (z-index 5) so they show over the video. */
++.containerFullscreenTv {
++    position: fixed;
++    inset: 0;
++    z-index: 4;
++    background-color: black;
++}
++
+ .controls {
+     position: absolute;
+     top: 0;
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745afd1086794 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -55,6 +55,7 @@ type DashErrorPayload = {
+     code?: number;
+     data?: {
+         responseCode?: number;
++        request?: { mediaType?: string };
+     };
+ };
+ 
+@@ -274,6 +275,16 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     const syncFullscreenToDom = async (shouldBeFs: boolean) => {
+         console.info("syncFullscreenToDom", shouldBeFs);
+         if (!containerRef) return;
++        // A TV app already fills the screen, and the browser's fullscreen would put the player above every dialog
++        // and toast (they are outside it): an error dialog came up unseen and unreachable behind a spinning player.
++        // So on a TV fullscreen is only the player's full-screen layout, and the state changes here directly.
++        if (isTvRemote) {
++            if (shouldBeFs !== isFullscreen()) {
++                setIsFullscreen(shouldBeFs);
++                props.onFullscreenChange?.(shouldBeFs);
++            }
++            return;
++        }
+         const currentlyFs = isContainerFullscreen();
+         if (shouldBeFs === currentlyFs) return;
+ 
+@@ -1254,10 +1265,21 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                     return drmErrorCodes().includes(code) ? "drm" : "generic";
+                 };
+ 
++                let captionsErrorShown = false;
+                 dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (data) => {
+                     console.error("DashJS ERROR", data);
+                     const dashError = data.error as DashErrorPayload | undefined;
+                     const code = dashError?.code;
++                    // A caption file that fails to download leaves the video playable. dash.js keeps retrying it and
++                    // reports each retry, so keep playing and say so once, instead of stopping for every retry.
++                    if (dashError?.data?.request?.mediaType === "text") {
++                        if (!captionsErrorShown) {
++                            captionsErrorShown = true;
++                            UIOverlay.toast("Captions could not be loaded");
++                        }
++                        onError(`DashJS caption error: ${stringifyDashError(data.error)}`, false);
++                        return;
++                    }
+                     const responseCode = dashError?.data?.responseCode;
+                     const statusSuffix = responseCode !== undefined ? ` (license server status ${responseCode})` : "";
+                     // A 409 means the license URL is from before a reload of this video, so reloading fetches a current one.
+@@ -1590,7 +1612,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+ 
+     onMount(() => {
+         document.addEventListener('fullscreenchange', handleFullscreenChange);
+-        setIsFullscreen(isContainerFullscreen()); 
++        if (!isTvRemote)
++            setIsFullscreen(isContainerFullscreen());
+         showControls();
+ 
+         props.eventRestart?.register(async () => {
+@@ -1907,7 +1930,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+         <div ref={setContainerRef} 
+             classList={{
+                 [styles.container]: !isFullscreen(),
+-                [styles.containerFullscreen]: isFullscreen()
++                [styles.containerFullscreen]: isFullscreen(),
++                [styles.containerFullscreenTv]: isTvRemote && isFullscreen()
+             }} 
+             style={{ 
+                 ... props.style,
+-- 
+2.43.0
+
