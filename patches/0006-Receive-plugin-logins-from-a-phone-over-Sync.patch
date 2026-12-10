@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
-Date: Wed, 09 Dec 2026 20:48:00 -0800
+Date: Wed, 9 Dec 2026 22:03:24 -0800
 Subject: [PATCH 6/8] Receive plugin logins from a phone over Sync
 
 Grayjay Android 402 and later can send a plugin's saved login to a paired TV
@@ -22,6 +22,8 @@ login, and server mode has no browser to sign in with.
 - Messages from devices that are not authorized and connected, over 2 MB, or
   with more than 100 entries or duplicate ids are refused. Cookie and header
   values are never logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../Dialogs/PluginCredentialsDialog.cs        |  50 +++
  .../Sync/GrayjaySyncHandlers.cs               |   8 +
@@ -30,10 +32,14 @@ login, and server mode has no browser to sign in with.
  .../OverlayPluginCredentialsDialog/index.tsx  |  72 ++++
  .../src/overlays/OverlayRoot/index.tsx        |   4 +
  6 files changed, 662 insertions(+)
+ create mode 100644 Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs
+ create mode 100644 Grayjay.ClientServer/Sync/PluginCredentials.cs
+ create mode 100644 Grayjay.Desktop.Tests/PluginCredentialsTests.cs
+ create mode 100644 Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx
 
 diff --git a/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs b/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5180cad7ebff8f3d9d053ec1c95cf50d752bcac6
+index 0000000..5180cad
 --- /dev/null
 +++ b/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs
 @@ -0,0 +1,50 @@
@@ -88,7 +94,7 @@ index 0000000000000000000000000000000000000000..5180cad7ebff8f3d9d053ec1c95cf50d
 +    }
 +}
 diff --git a/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs b/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
-index 89e2eeea00af0b07187e49eb6346123d7d4e896f..30b22aa4f4a1e5ba90251ecb8f5dfd1c6d54fb7d 100644
+index 89e2eee..30b22aa 100644
 --- a/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
 +++ b/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
 @@ -27,6 +27,7 @@ namespace Grayjay.ClientServer.Sync
@@ -115,7 +121,7 @@ index 89e2eeea00af0b07187e49eb6346123d7d4e896f..30b22aa4f4a1e5ba90251ecb8f5dfd1c
          {
 diff --git a/Grayjay.ClientServer/Sync/PluginCredentials.cs b/Grayjay.ClientServer/Sync/PluginCredentials.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..41da46bc57eeed76f0bf151d50bd8107d0997d41
+index 0000000..41da46b
 --- /dev/null
 +++ b/Grayjay.ClientServer/Sync/PluginCredentials.cs
 @@ -0,0 +1,327 @@
@@ -448,7 +454,7 @@ index 0000000000000000000000000000000000000000..41da46bc57eeed76f0bf151d50bd8107
 +}
 diff --git a/Grayjay.Desktop.Tests/PluginCredentialsTests.cs b/Grayjay.Desktop.Tests/PluginCredentialsTests.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d596fab047c3caa226ea0fab719207edce1c05b5
+index 0000000..d596fab
 --- /dev/null
 +++ b/Grayjay.Desktop.Tests/PluginCredentialsTests.cs
 @@ -0,0 +1,201 @@
@@ -655,7 +661,7 @@ index 0000000000000000000000000000000000000000..d596fab047c3caa226ea0fab719207ed
 +}
 diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..e427c9c1f43a0692ffaa4079062c04783f3cb4ad
+index 0000000..e427c9c
 --- /dev/null
 +++ b/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx
 @@ -0,0 +1,72 @@
@@ -732,7 +738,7 @@ index 0000000000000000000000000000000000000000..e427c9c1f43a0692ffaa4079062c0478
 +
 +export default OverlayPluginCredentialsDialog;
 diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
-index 8145fc416b5c0771e3c1318ba2dda7d014dd6f9e..1d8e8840a699515d7abe3608c38b9384e17896a4 100644
+index 8145fc4..1d8e884 100644
 --- a/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
 +++ b/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
 @@ -16,6 +16,7 @@ import OverlayImportDialog from '../OverlayImportDialog';
@@ -753,6 +759,3 @@ index 8145fc416b5c0771e3c1318ba2dda7d014dd6f9e..1d8e8840a699515d7abe3608c38b9384
              case "syncStatus":
                ui = () => <OverlaySyncStatusDialog dialog={dialogLocal}></OverlaySyncStatusDialog>
                break;
--- 
-2.43.0
-

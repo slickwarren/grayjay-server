@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
-Date: Wed, 09 Dec 2026 21:51:42 -0800
+Date: Wed, 9 Dec 2026 22:03:24 -0800
 Subject: [PATCH 7/8] Point the server mode login UI to the phone
 
 In server mode the plugin page showed a dead "Login (Unavailable in Server
@@ -17,17 +17,21 @@ that could only fail.
   mode has no login window.
 - The steps also say what to do when the phone stops with a relay error:
   turn off Relay Pairing on the phone. See the next patch for why.
-- The steps follow the phone's screens: after pairing, the phone's TV setup
-  goes straight on to sending plugin logins.
+- The steps follow the phone's screens one by one, alternating between the
+  phone and the TV, including turning off Relay Pairing on the phone and the
+  10-second window to confirm the TV's pairing request.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../Controllers/SourcesController.cs          |  4 +-
- .../OverlayPhoneLoginDialog/index.tsx         | 71 +++++++++++++++++++
+ .../OverlayPhoneLoginDialog/index.tsx         | 75 +++++++++++++++++++
  .../pages/subpages/SourceDetails/index.tsx    |  9 ++-
  Grayjay.Desktop.Web/src/state/UIOverlay.tsx   | 15 ++++
- 4 files changed, 97 insertions(+), 2 deletions(-)
+ 4 files changed, 101 insertions(+), 2 deletions(-)
+ create mode 100644 Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx
 
 diff --git a/Grayjay.ClientServer/Controllers/SourcesController.cs b/Grayjay.ClientServer/Controllers/SourcesController.cs
-index 08ee3b7383eaa204081df2cbd1edbe349267c264..c266ea71de64f2017d47bae0d18b5d8625eebd69 100644
+index 08ee3b7..c266ea7 100644
 --- a/Grayjay.ClientServer/Controllers/SourcesController.cs
 +++ b/Grayjay.ClientServer/Controllers/SourcesController.cs
 @@ -356,7 +356,9 @@ namespace Grayjay.ClientServer.Controllers
@@ -43,10 +47,10 @@ index 08ee3b7383eaa204081df2cbd1edbe349267c264..c266ea71de64f2017d47bae0d18b5d86
  
 diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..209b6f2081b9f262894b7f88fe0fabd951cde6eb
+index 0000000..f75476b
 --- /dev/null
 +++ b/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,75 @@
 +import { Component } from 'solid-js';
 +import { useNavigate } from '@solidjs/router';
 +import OverlayCustomDialog from '../OverlayCustomDialog';
@@ -89,13 +93,17 @@ index 0000000000000000000000000000000000000000..209b6f2081b9f262894b7f88fe0fabd9
 +          <img src={iconDevice} style="width: 80px" />
 +          <h2>Log in to {plugin()} from your phone</h2>
 +        </div>
-+        <div>This server can't open a sign-in page. Log in on your Android phone instead, and send the login here:</div>
-+        <ol style="padding-left: 22px; line-height: 1.5;">
-+          <li>On your phone, open Grayjay (version 402 or later) and log in to {plugin()}.</li>
-+          <li>In the phone's menu (More), open TV, then Add TV, Android TV, Yes, it's installed, and Scan pairing code. Scan the code on this server's Sync page. If this screen asks to approve the phone, do it within about 10 seconds.</li>
-+          <li>The phone goes on to Send plugin credentials: choose Choose plugins, tick {plugin()}, then Continue. Choose Save login when this screen asks. (To send again later: TV, then this server under Your TVs, then Send credentials.)</li>
++        <div>This server can't open a sign-in page. Log in with Grayjay for Android (version 402 or later) instead, and send the login here. The phone must be on the same home network as this server.</div>
++        <ol style="padding-left: 22px; line-height: 1.45; margin: 10px 0;">
++          <li><b>Phone:</b> log in to {plugin()} in Grayjay.</li>
++          <li><b>Phone, the first time only:</b> in Grayjay's settings, under Synchronization, turn off <b>Relay Pairing</b>, then close and reopen Grayjay. With it on, pairing fails with "Relayed transport request … failed".</li>
++          <li><b>Here:</b> choose <b>Open Sync page</b> below. If Sync is off, choose <b>Enable</b>. If no QR code shows, choose <b>Show QR</b>.</li>
++          <li><b>Phone:</b> More › TV › Add TV › <b>Android TV</b> (even if this TV isn't one) › Yes, it's installed › Scan pairing code, and scan the code.</li>
++          <li><b>Here, within 10 seconds:</b> a pairing request appears with Cancel selected. Press Right, then OK on <b>Confirm</b>. Too late? Scan again.</li>
++          <li><b>Phone:</b> Choose plugins, tick {plugin()}, then Continue.</li>
++          <li><b>Here:</b> press Right, then OK on <b>Save login</b>, within 75 seconds.</li>
 +        </ol>
-+        <div style="opacity: 0.6;">Your phone has to be on the same home network as this server. If the phone says a relayed transport request failed, turn off Relay Pairing in its Synchronization settings, restart Grayjay on the phone, and scan again.</div>
++        <div style="opacity: 0.6;">To send a login again later: on the phone, TV › this server under Your TVs › Send credentials. If the phone shows an error, try once more.</div>
 +        <div style="text-align: right; margin-top: 12px;">
 +          <Button text='Open Sync page' onClick={(ev) => {
 +            openSync();
@@ -119,7 +127,7 @@ index 0000000000000000000000000000000000000000..209b6f2081b9f262894b7f88fe0fabd9
 +
 +export default OverlayPhoneLoginDialog;
 diff --git a/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx b/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
-index 858edf86f5ef4754042bbfd3f1519309f93fc61e..e41339be6c2b06808182aaffae3d5ffea2b043f2 100644
+index 858edf8..e41339b 100644
 --- a/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
 +++ b/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
 @@ -208,7 +208,14 @@ const SourceDetails: Component<SourceDetailsProps> = (props: SourceDetailsProps)
@@ -139,7 +147,7 @@ index 858edf86f5ef4754042bbfd3f1519309f93fc61e..e41339be6c2b06808182aaffae3d5ffe
                  <Show when={StateGlobal.settings$()?.object?.info?.mode != "Server"}>
                    <Button style={{width: "calc(100% - 30px)", "margin-bottom": "10px"}} text='Login' onClick={()=>login(sourceResource$()!.config.id)} focusableOpts={{
 diff --git a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
-index e4d88217f0bc071d7410a82d15f4301d62337973..79df16d413c15c35d88005c9814ff9cde17b1c7e 100644
+index e4d8821..79df16d 100644
 --- a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
 +++ b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
 @@ -28,6 +28,7 @@ import iconCheck from "../assets/icons/icon_checkmark.svg"
@@ -178,6 +186,3 @@ index e4d88217f0bc071d7410a82d15f4301d62337973..79df16d413c15c35d88005c9814ff9cd
                              SourcesBackend.login(error.pluginID!);
                              if(back)
                                back();
--- 
-2.43.0
-

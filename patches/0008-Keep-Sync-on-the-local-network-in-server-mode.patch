@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
-Date: Wed, 09 Dec 2026 21:50:14 -0800
+Date: Wed, 9 Dec 2026 22:03:24 -0800
 Subject: [PATCH 8/8] Keep Sync on the local network in server mode
 
 A server should not depend on FUTO's relay, or tell it which devices it talks
@@ -23,13 +23,19 @@ Desktop builds decode either form.
 Grayjay Android tries the relay before the direct connection when pairing,
 and gives up when the relay does not know the device. Phones pairing with a
 server therefore need their own "Relay Pairing" setting turned off.
+
+In server mode, the Sync page's QR code screen says so, gives the phone's
+menu path, and says to confirm the pairing request within 10 seconds: the
+prompt opens on Cancel, and the phone stops waiting after that.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Grayjay.ClientServer/States/StateSync.cs     | 20 +++++++++++++++-----
- Grayjay.Desktop.Web/src/pages/Sync/index.tsx |  5 ++++-
- 2 files changed, 19 insertions(+), 6 deletions(-)
+ Grayjay.Desktop.Web/src/pages/Sync/index.tsx | 11 ++++++++++-
+ 2 files changed, 25 insertions(+), 6 deletions(-)
 
 diff --git a/Grayjay.ClientServer/States/StateSync.cs b/Grayjay.ClientServer/States/StateSync.cs
-index 68502cd258c4d29ab37b8069ac42b11c58d0acb1..84d636649996c03d21c08db41a72cecc14c47569 100644
+index 68502cd..84d6366 100644
 --- a/Grayjay.ClientServer/States/StateSync.cs
 +++ b/Grayjay.ClientServer/States/StateSync.cs
 @@ -41,17 +41,21 @@ public class StateSync : IDisposable
@@ -73,10 +79,23 @@ index 68502cd258c4d29ab37b8069ac42b11c58d0acb1..84d636649996c03d21c08db41a72cecc
              publicKey: publicKey, 
              addresses: Utilities.GetIPs().Select(x => x.ToString()).ToArray(),
 diff --git a/Grayjay.Desktop.Web/src/pages/Sync/index.tsx b/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
-index 99ccd14d8433cd32e57e0362e84fa88fce426bdf..99573005f5decbbe420360332b3f74069c2b2e9a 100644
+index 99ccd14..5333511 100644
 --- a/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
 +++ b/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
-@@ -205,9 +205,12 @@ const SyncPage: Component = () => {
+@@ -140,6 +140,12 @@ const SyncPage: Component = () => {
+             <div class={styles.headerSubText}>
+               Link your device by scanning the QR code or copying the text below
+             </div>
++            <Show when={StateGlobal.settings$()?.object?.info?.mode == "Server"}>
++              <div class={styles.headerSubText} style={{"margin-top": "8px"}}>
++                On an Android phone, turn off Relay Pairing in Grayjay's Synchronization settings first. Then in Grayjay: More › TV › Add TV › Android TV › Yes, it's installed › Scan pairing code.
++                When the pairing request appears here, press Right, then OK on Confirm, within 10 seconds.
++              </div>
++            </Show>
+           </div>
+           <Show when={!pairingUrl$.loading && !qrCode$.loading} fallback={<CenteredLoader />}>
+             <div>
+@@ -205,9 +211,12 @@ const SyncPage: Component = () => {
            <Show when={status$()?.serverSocketStarted === false}>
              <div class={styles.warningCard}>Listener not started, local connections will not work</div>
            </Show>
@@ -90,6 +109,3 @@ index 99ccd14d8433cd32e57e0362e84fa88fce426bdf..99573005f5decbbe420360332b3f7406
          </div>
          <Show when={synchronizationEnabled()} fallback={
            renderEnableSyncPrompt()
--- 
-2.43.0
-

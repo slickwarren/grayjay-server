@@ -114,15 +114,47 @@ It also gets the Watchtower label `com.centurylinklabs.watchtower.enable=false`,
 The server has no browser window to sign in with. Instead, you sign in on Grayjay for Android and send that login to the server over Sync, Grayjay's end-to-end encrypted link between your own devices.
 This is FUTO's own "Send credentials" feature, which they built for Android TVs; patch 0006 lets the server receive it.
 
-You need Grayjay for Android 402 or later, signed in to the plugin, on the same home network as the server.
-In the phone's Grayjay settings, turn off **Relay Pairing** (under Synchronization) and restart the app. While it is on, the phone first asks FUTO's relay to reach the server, and the server is never on the relay, so pairing stops with "Relayed transport request … failed with code 8" before it tries your home network.
+The TV walks you through the same steps: on the plugin's page under Sources, choose **Log in from your phone**.
 
-1. **TV:** open the plugin's page under Sources and choose **Log in from your phone**, then **Open Sync page**. Turn Sync on if asked. The page shows a pairing QR code.
-2. **Phone:** in Grayjay's menu (**More**), open **TV**, then **Add TV**, **Android TV**, **Yes, it's installed** and **Scan pairing code**, and scan the code. If the TV asks to approve the phone, do it within about 10 seconds: the phone stops waiting after that, and you scan again.
-3. **Phone:** the setup goes on to **Send plugin credentials?** Choose **Choose plugins**, tick the plugin, then **Continue**. Later you can send again from **TV**, then the server under **Your TVs**, then **Send credentials**.
-4. **TV:** a prompt asks before anything is saved. **Decline** has the focus, so press Right, then OK on **Save login**. With no answer, it declines after 75 seconds.
+### What you need
 
-Things to know:
+- An Android phone with Grayjay 402 or later, signed in to the plugin (YouTube) there.
+- The phone on the same home network as the server. If the server has a firewall, it needs Sync's ports open (see [Running it safely](#running-it-safely)).
+- The TV remote at hand: the TV asks you to confirm twice, and the first time it waits only about 10 seconds.
+
+### Once, on the phone: turn off Relay Pairing
+
+In Grayjay's **Settings**, under **Synchronization**, turn off **Relay Pairing**. Then close Grayjay completely (swipe it away from recent apps) and open it again: the running app keeps the old setting.
+
+<img src="docs/images/phone-relay-pairing-off.png" alt="Grayjay for Android's Synchronization settings, with Relay Pairing turned off" width="360">
+
+While it is on, the phone first asks FUTO's relay to reach the server. The server is never on the relay, so the relay answers that it doesn't know it, and the phone gives up with "Relayed transport request … failed with code 8" without trying your home network.
+The other relay settings can stay on, and devices you already paired keep working. Turn it back on only to pair a device that can be reached through the relay alone.
+
+### Send the login
+
+1. **TV:** on the plugin's page under Sources, choose **Log in from your phone**, then **Open Sync page**. If Sync is off, choose **Enable**. If no QR code shows (it does until a first device is paired), choose **Show QR**.
+2. **Phone:** in Grayjay, open **More**, then **TV**, **Add TV** and **Android TV**. Choose Android TV even though the TV isn't one: those are the steps that were tested. Then **Yes, it's installed** and **Scan pairing code**, and scan the code on the TV.
+3. **TV, within about 10 seconds:** a "Synchronisation Pairing Request" appears with **Cancel** selected. Press Right, then OK on **Confirm**. If you miss it, the phone gives up; scan the code again.
+4. **Phone:** the setup goes on to **Send plugin credentials?** Choose **Choose plugins**, tick the plugin, then **Continue**.
+5. **TV:** a prompt asks before anything is saved, with **Decline** selected. Press Right, then OK on **Save login**. With no answer, it declines after 75 seconds; the phone waits 90.
+6. **Phone:** it reports the result. The plugin's page on the TV now shows you as logged in.
+
+To send a login again later, for example after signing out: on the phone, open **More**, **TV**, choose the server under **Your TVs**, then **Send credentials**.
+
+### If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| Phone: "Failed to link device" with "Relayed transport request … failed with code 8" | Relay Pairing is still on, or Grayjay wasn't restarted after turning it off. See above. |
+| Phone: "Sync has not been enabled yet, would you like to enable sync?" | Choose **Confirm**. The phone needs Sync on to pair. |
+| Phone: pairing fails with "Session not authorized", or times out | The TV's pairing request wasn't confirmed in time. Scan again, and press Right, then OK, as soon as it appears. |
+| Phone: "Device linked", but no **Send plugin credentials?** step, and **Your TVs** stays empty | The server runs a build older than patch 0008's pairing fix. Update the server, then pair again from **Add TV**. |
+| Phone: can't connect at all | Check that the phone is on the home network (not mobile data or a guest network), and that the server's firewall allows TCP 12315 and UDP 5353 from it. |
+| Phone: an error after **Continue** | Look at the plugin's page on the TV first: the login may have been saved anyway. If not, send again from **Your TVs**; a dropped connection usually works the second time. |
+| TV: no "Save login" prompt | Only one prompt shows at a time, and an unanswered one declines after 75 seconds. Wait for it to close, then send again. |
+
+### Things to know
 
 - The server and the phone then share one login. The server keeps its cookies fresh by itself, with upstream's cookie renewal, which needs no browser.
 - Anyone who can use the server uses that account.
@@ -225,6 +257,7 @@ In detail:
   Logout no longer asks for a restart, which only concerns the login window's browser cookies.
 - **Sync without the relay.** In server mode all five relay settings are forced off. The pairing QR code already holds the server's local addresses and port 12315, so the phone connects directly.
   The pairing code also gives the server's key without base64 padding, as Android writes keys. Android compares keys as text, and with the padding its list of TVs never showed the server, so Send credentials was unreachable.
+  The QR code screen also tells phone users to turn off Relay Pairing, which phone menus to follow, and to confirm the pairing request within 10 seconds.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
 ## Which upstream gets built
