@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Wed, 09 Dec 2026 21:50:14 -0800
+Subject: [PATCH 8/8] Keep Sync on the local network in server mode
+
+A server should not depend on FUTO's relay, or tell it which devices it talks
+to. In server mode, Sync now starts with every relay flag off, whatever the
+settings say: no discovery, pairing or connections through relay.grayjay.app.
+Local discovery, the listener on port 12315 and last-known addresses keep
+their settings, and the pairing QR code already carries the server's local
+addresses, so phones pair and connect directly on the home network.
+
+The Sync page's "Not connected to relay, remote connections will not work"
+warning would then always show in server mode. It now says that devices must
+be on the same network instead.
+
+The pairing code now also gives the server's key without base64 padding, as
+Grayjay Android writes keys. Android compares keys as text: with the padding,
+it never matched the server against its paired devices, so the server never
+appeared in its list of TVs and "Send credentials" could not be reached.
+Desktop builds decode either form.
+
+Grayjay Android tries the relay before the direct connection when pairing,
+and gives up when the relay does not know the device. Phones pairing with a
+server therefore need their own "Relay Pairing" setting turned off.
+---
+ Grayjay.ClientServer/States/StateSync.cs     | 20 +++++++++++++++-----
+ Grayjay.Desktop.Web/src/pages/Sync/index.tsx |  5 ++++-
+ 2 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/Grayjay.ClientServer/States/StateSync.cs b/Grayjay.ClientServer/States/StateSync.cs
+index 68502cd258c4d29ab37b8069ac42b11c58d0acb1..84d636649996c03d21c08db41a72cecc14c47569 100644
+--- a/Grayjay.ClientServer/States/StateSync.cs
++++ b/Grayjay.ClientServer/States/StateSync.cs
+@@ -41,17 +41,21 @@ public class StateSync : IDisposable
+         if (SyncService != null)
+             throw new Exception("Already started.");
+ 
++        //A server stays on the home network: no discovery, pairing or connections through the relay.
++        var useRelay = GrayjayServer.Instance?.ServerMode != true;
++        if (!useRelay)
++            Logger.i<StateSync>("Server mode: Sync uses the local network only, relay disabled");
+         SyncService = new SyncService(ServiceName, RelayServer, RelayPublicKey, APP_ID, new StoreBasedSyncDatabaseProvider(), new SyncServiceSettings
+         {
+             MdnsBroadcast = GrayjaySettings.Instance.Synchronization.Broadcast,
+             MdnsConnectDiscovered = GrayjaySettings.Instance.Synchronization.ConnectDiscovered,
+             BindListener = GrayjaySettings.Instance.Synchronization.LocalConnections,
+             ConnectLastKnown = GrayjaySettings.Instance.Synchronization.ConnectLast,
+-            RelayHandshakeAllowed = GrayjaySettings.Instance.Synchronization.ConnectThroughRelay,
+-            RelayPairAllowed = GrayjaySettings.Instance.Synchronization.PairThroughRelay,
+-            RelayEnabled = GrayjaySettings.Instance.Synchronization.DiscoverThroughRelay,
+-            RelayConnectDirect = GrayjaySettings.Instance.Synchronization.ConnectLocalDirectThroughRelay,
+-            RelayConnectRelayed = GrayjaySettings.Instance.Synchronization.ConnectThroughRelay
++            RelayHandshakeAllowed = useRelay && GrayjaySettings.Instance.Synchronization.ConnectThroughRelay,
++            RelayPairAllowed = useRelay && GrayjaySettings.Instance.Synchronization.PairThroughRelay,
++            RelayEnabled = useRelay && GrayjaySettings.Instance.Synchronization.DiscoverThroughRelay,
++            RelayConnectDirect = useRelay && GrayjaySettings.Instance.Synchronization.ConnectLocalDirectThroughRelay,
++            RelayConnectRelayed = useRelay && GrayjaySettings.Instance.Synchronization.ConnectThroughRelay
+         });
+ 
+         SyncService.OnAuthorized = async (sess, isNewlyAuthorized, isNewSession) =>
+@@ -156,6 +160,12 @@ public class StateSync : IDisposable
+         if (publicKey == null || pairingCode == null)
+             throw new Exception("StateSync was not started, make sure Sync is enabled in the settings.");
+ 
++        //Grayjay Android stores keys without base64 padding and compares them as strings. Its list of TVs
++        //(and with it "Send credentials") only shows a device whose key in the pairing code has the same
++        //form. Both sides decode either form.
++        if (GrayjayServer.Instance?.ServerMode == true)
++            publicKey = publicKey.TrimEnd('=');
++
+         return new SyncDeviceInfo(
+             publicKey: publicKey, 
+             addresses: Utilities.GetIPs().Select(x => x.ToString()).ToArray(),
+diff --git a/Grayjay.Desktop.Web/src/pages/Sync/index.tsx b/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
+index 99ccd14d8433cd32e57e0362e84fa88fce426bdf..99573005f5decbbe420360332b3f74069c2b2e9a 100644
+--- a/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
++++ b/Grayjay.Desktop.Web/src/pages/Sync/index.tsx
+@@ -205,9 +205,12 @@ const SyncPage: Component = () => {
+           <Show when={status$()?.serverSocketStarted === false}>
+             <div class={styles.warningCard}>Listener not started, local connections will not work</div>
+           </Show>
+-          <Show when={status$()?.relayConnected === false}>
++          <Show when={status$()?.relayConnected === false && StateGlobal.settings$()?.object?.info?.mode != "Server"}>
+             <div class={styles.warningCard}>Not connected to relay, remote connections will not work</div>
+           </Show>
++          <Show when={StateGlobal.settings$()?.object?.info?.mode == "Server"}>
++            <div class={styles.warningCard}>Local network only: devices must be on the same network as this server</div>
++          </Show>
+         </div>
+         <Show when={synchronizationEnabled()} fallback={
+           renderEnableSyncPrompt()
+-- 
+2.43.0
+

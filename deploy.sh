@@ -242,7 +242,7 @@ deploy_remote() {
 # Replaces the container on this machine, keeping the data volume, then checks the new one and
 # rolls back to the old image (and the volume as it was) if it fails.
 swap() {
-    local tag="$1" reason previous="" before_license="" before_sources="" backup=""
+    local tag="$1" reason previous="" before_license="" before_sources="" before_logins="" backup=""
     docker image inspect "$tag" >/dev/null 2>&1 || die "image $tag is not on this machine"
 
     # The automatic update holds this lock already; a deploy by hand waits for it.
@@ -261,7 +261,8 @@ swap() {
     if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)" == "true" ]]; then
         before_license="$(authed_get /Buy/DidPurchase || true)"
         before_sources="$(count_enabled_plugins || true)"
-        log "Running now: $previous (license: ${before_license:-unknown}, enabled plugins: ${before_sources:-unknown})"
+        before_logins="$(count_logged_in_plugins || true)"
+        log "Running now: $previous (license: ${before_license:-unknown}, enabled plugins: ${before_sources:-unknown}, logged in: ${before_logins:-unknown})"
     fi
 
     if [[ -n "$previous" ]]; then
@@ -274,7 +275,7 @@ swap() {
 
     log "Starting $tag"
     start_container "$tag"
-    if verify "$before_license" "$before_sources"; then
+    if verify "$before_license" "$before_sources" "$before_logins"; then
         prune_images "$tag"
         prune_backups
         cat >&2 <<EOF
@@ -295,7 +296,7 @@ EOF
     docker stop -t 15 "$CONTAINER_NAME" >/dev/null 2>&1 || true
     [[ -z "$backup" ]] || restore_volume "$backup" "$previous"
     start_container "$previous"
-    if verify "$before_license" "$before_sources"; then
+    if verify "$before_license" "$before_sources" "$before_logins"; then
         die "ROLLED BACK: $tag failed its checks, so $previous runs again${backup:+ (data restored from $backup)}."
     fi
     die "$tag failed its checks, and so did $previous after rolling back. Check: docker logs $CONTAINER_NAME"
@@ -325,10 +326,27 @@ count_enabled_plugins() {
     authed_get /sources/SourcesEnabled | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'
 }
 
-# Checks the running container. Arguments: the license state and enabled plugin count from before
-# the deploy (empty to skip that check).
+# Counts the enabled plugins that hold a login, such as one sent from a phone. A login is hard to
+# get back (it needs the phone again), so an update that comes up without it rolls back. This sees a
+# login that is gone from the store, not one whose key file was lost.
+count_logged_in_plugins() {
+    command -v python3 >/dev/null || return 1
+    local ids id n=0
+    ids="$(authed_get /sources/SourcesEnabled | python3 -c 'import json, sys; print("\n".join(p["id"] for p in json.load(sys.stdin)))')" || return 1
+    for id in $ids; do
+        [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+        if authed_get "/sources/SourceDetails?id=$id" \
+            | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("hasLoggedIn") else 1)'; then
+            n=$((n + 1))
+        fi
+    done
+    echo "$n"
+}
+
+# Checks the running container. Arguments: the license state, enabled plugin count and logged-in
+# plugin count from before the deploy (empty to skip that check).
 verify() {
-    local want_license="$1" want_sources="$2" code="" i
+    local want_license="$1" want_sources="$2" want_logins="${3:-}" code="" i
     for i in $(seq 1 30); do
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:11338/web/ || true)"
         [[ "$code" == "401" || "$code" == "200" ]] && break
@@ -369,6 +387,14 @@ verify() {
         [[ "$n" =~ ^[0-9]+$ ]] && (( n >= want_sources )) \
             || { echo "  FAILED: ${n:-no} enabled plugins, was $want_sources" >&2; return 1; }
         echo "  ok: $n enabled plugins, as before" >&2
+    fi
+
+    if [[ "$want_logins" =~ ^[0-9]+$ ]] && (( want_logins > 0 )); then
+        local logins
+        logins="$(count_logged_in_plugins || true)"
+        [[ "$logins" =~ ^[0-9]+$ ]] && (( logins >= want_logins )) \
+            || { echo "  FAILED: ${logins:-no} plugins logged in, was $want_logins" >&2; return 1; }
+        echo "  ok: $logins plugins logged in, as before" >&2
     fi
 
     local state

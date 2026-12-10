@@ -1,0 +1,758 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Wed, 09 Dec 2026 20:48:00 -0800
+Subject: [PATCH 6/8] Receive plugin logins from a phone over Sync
+
+Grayjay Android 402 and later can send a plugin's saved login to a paired TV
+over Sync ("Send credentials", sync opcode 207). The desktop build already
+speaks Sync but had no handler for that opcode, so a server could not take a
+login, and server mode has no browser to sign in with.
+
+- PluginCredentials speaks the protocol of Android's TvPluginCredentials:
+  "list" returns the installed plugins with the same identity strings Android
+  computes ("signed:<key>", or "script:" and the lowercase SHA-256 of the
+  script), and "send" stores each login whose plugin id and identity match.
+  Server mode takes the part of TV mode; any other build replies "unsupported",
+  so a normal desktop install behaves as before.
+- Nothing is stored until someone at the TV accepts. A prompt names the device
+  and the plugins. Decline comes first, so it has the focus and a stray OK
+  press cannot accept; Back declines too. With no answer it declines after 75
+  s, before the phone stops waiting at 90 s.
+- One prompt at a time: a second transfer while one is open fails at once.
+- Messages from devices that are not authorized and connected, over 2 MB, or
+  with more than 100 entries or duplicate ids are refused. Cookie and header
+  values are never logged.
+---
+ .../Dialogs/PluginCredentialsDialog.cs        |  50 +++
+ .../Sync/GrayjaySyncHandlers.cs               |   8 +
+ .../Sync/PluginCredentials.cs                 | 327 ++++++++++++++++++
+ .../PluginCredentialsTests.cs                 | 201 +++++++++++
+ .../OverlayPluginCredentialsDialog/index.tsx  |  72 ++++
+ .../src/overlays/OverlayRoot/index.tsx        |   4 +
+ 6 files changed, 662 insertions(+)
+
+diff --git a/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs b/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5180cad7ebff8f3d9d053ec1c95cf50d752bcac6
+--- /dev/null
++++ b/Grayjay.ClientServer/Dialogs/PluginCredentialsDialog.cs
+@@ -0,0 +1,50 @@
++using System.Text.Json;
++using static Grayjay.ClientServer.Controllers.StateUI;
++
++namespace Grayjay.ClientServer.Dialogs
++{
++    /// <summary>
++    /// Asks on the TV before a login sent from a phone is saved. Closing the dialog in any way other
++    /// than "accept", or not answering in time, declines.
++    /// </summary>
++    public class PluginCredentialsDialog : RemoteDialog
++    {
++        public string DeviceName { get; init; }
++        public List<string> Plugins { get; init; }
++        public int TimeoutSeconds { get; init; }
++
++        private readonly TaskCompletionSource<bool> _answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
++
++        public PluginCredentialsDialog(string deviceName, IReadOnlyList<string> plugins, TimeSpan timeout) : base("pluginCredentials")
++        {
++            DeviceName = deviceName;
++            Plugins = plugins.ToList();
++            TimeoutSeconds = (int)Math.Ceiling(timeout.TotalSeconds);
++            OnClosed += () => _answer.TrySetResult(false);
++        }
++
++        public static async Task<bool> AskAsync(string deviceName, IReadOnlyList<string> plugins, TimeSpan timeout)
++        {
++            var dialog = new PluginCredentialsDialog(deviceName, plugins, timeout);
++            await dialog.Show();
++            if (await Task.WhenAny(dialog._answer.Task, Task.Delay(timeout)) != dialog._answer.Task)
++                dialog._answer.TrySetResult(false);
++            await dialog.CloseAsync();
++            return await dialog._answer.Task;
++        }
++
++        [DialogMethod("decline")]
++        public void Dialog_Decline(CustomDialog dialog, JsonElement parameter)
++        {
++            _answer.TrySetResult(false);
++            _ = CloseAsync();
++        }
++
++        [DialogMethod("accept")]
++        public void Dialog_Accept(CustomDialog dialog, JsonElement parameter)
++        {
++            _answer.TrySetResult(true);
++            _ = CloseAsync();
++        }
++    }
++}
+diff --git a/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs b/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
+index 89e2eeea00af0b07187e49eb6346123d7d4e896f..30b22aa4f4a1e5ba90251ecb8f5dfd1c6d54fb7d 100644
+--- a/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
++++ b/Grayjay.ClientServer/Sync/GrayjaySyncHandlers.cs
+@@ -27,6 +27,7 @@ namespace Grayjay.ClientServer.Sync
+         public const byte SyncSubscriptionGroups = 204;
+         public const byte SyncPlaylists = 205;
+         public const byte SyncWatchLater = 206;
++        public const byte SyncPluginCredentials = 207;
+     }
+ 
+     public partial class GrayjaySyncHandlers : SyncHandlers
+@@ -38,6 +39,13 @@ namespace Grayjay.ClientServer.Sync
+             StateWebsocket.OpenUrl(package.Url, package.Position);
+         }
+         
++        [SyncHandler(GJSyncOpcodes.SyncPluginCredentials)]
++        public void HandleSyncPluginCredentials(SyncSession session, byte[] data)
++        {
++            //Not awaited: a transfer can wait up to 75 s for an answer on the TV.
++            _ = PluginCredentials.Instance.HandleAsync(session, data);
++        }
++
+         [SyncAsyncHandler(GJSyncOpcodes.SyncStateExchange)]
+         public async Task HandleSyncExchange(SyncSession session, SyncSessionData data)
+         {
+diff --git a/Grayjay.ClientServer/Sync/PluginCredentials.cs b/Grayjay.ClientServer/Sync/PluginCredentials.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..41da46bc57eeed76f0bf151d50bd8107d0997d41
+--- /dev/null
++++ b/Grayjay.ClientServer/Sync/PluginCredentials.cs
+@@ -0,0 +1,327 @@
++using System.Security.Cryptography;
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Serialization;
++using Grayjay.ClientServer.Controllers;
++using Grayjay.ClientServer.Dialogs;
++using Grayjay.ClientServer.States;
++using Grayjay.Desktop.POC.Port.States;
++using Grayjay.Engine;
++using SyncClient;
++using SyncShared;
++
++using Logger = Grayjay.Desktop.POC.Logger;
++
++namespace Grayjay.ClientServer.Sync
++{
++    /// <summary>
++    /// Receives plugin logins from Grayjay Android's "Send credentials" (sync opcode 207).
++    /// It speaks the protocol of Android's TvPluginCredentials. Server mode takes the part of TV mode,
++    /// and nothing is stored until someone at the TV accepts the prompt with the remote.
++    /// </summary>
++    public class PluginCredentials
++    {
++        public const int MaxBytes = 2 * 1024 * 1024;
++        public const int MaxCredentials = 100;
++
++        /// <summary>The phone waits 90 s for a result, so the prompt has to give up before that.</summary>
++        public static readonly TimeSpan DefaultConsentTimeout = TimeSpan.FromSeconds(75);
++
++        public interface IPeer
++        {
++            bool IsAuthorized { get; }
++            bool Connected { get; }
++            string DisplayName { get; }
++            Task SendAsync(byte[] json);
++        }
++
++        public record PluginInfo(string Id, string Name, string Identity);
++
++        public interface IPluginStore
++        {
++            IReadOnlyList<PluginInfo> List();
++            /// <summary>Stores the login and reloads the plugin. Returns "saved", or "restart" if the reload failed.</summary>
++            string Save(string id, SourceAuth auth);
++        }
++
++        public delegate Task<bool> ConsentPrompt(string deviceName, IReadOnlyList<string> pluginNames, TimeSpan timeout);
++
++        private static PluginCredentials? _instance;
++        public static PluginCredentials Instance => _instance ??= new PluginCredentials(
++            () => GrayjayServer.Instance?.ServerMode == true,
++            new StatePluginStore(),
++            PluginCredentialsDialog.AskAsync,
++            DefaultConsentTimeout);
++
++        private readonly Func<bool> _enabled;
++        private readonly IPluginStore _store;
++        private readonly ConsentPrompt _consent;
++        private readonly TimeSpan _consentTimeout;
++        private readonly SemaphoreSlim _imports = new SemaphoreSlim(1, 1);
++
++        private static readonly JsonSerializerOptions _json = new JsonSerializerOptions
++        {
++            PropertyNameCaseInsensitive = true,
++            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
++        };
++
++        public PluginCredentials(Func<bool> enabled, IPluginStore store, ConsentPrompt consent, TimeSpan consentTimeout)
++        {
++            _enabled = enabled;
++            _store = store;
++            _consent = consent;
++            _consentTimeout = consentTimeout;
++        }
++
++        public Task HandleAsync(SyncSession session, byte[] data) => HandleAsync(new SessionPeer(session), data);
++
++        public async Task HandleAsync(IPeer peer, byte[] data)
++        {
++            try
++            {
++                if (!peer.IsAuthorized || !peer.Connected || data.Length > MaxBytes)
++                    return;
++
++                Message? message;
++                try
++                {
++                    message = JsonSerializer.Deserialize<Message>(data, _json);
++                }
++                catch (Exception)
++                {
++                    return;
++                }
++                finally
++                {
++                    Array.Clear(data);
++                }
++                if (message?.Type == null || message.RequestId == null)
++                    return;
++
++                //This side never asks, so replies to a request are not expected here.
++                if (message.Type is "plugins" or "result" or "unsupported")
++                    return;
++
++                if (!_enabled())
++                {
++                    await SendAsync(peer, new Message { Type = "unsupported", RequestId = message.RequestId });
++                    return;
++                }
++
++                switch (message.Type)
++                {
++                    case "list":
++                        await SendAsync(peer, new Message
++                        {
++                            Type = "plugins",
++                            RequestId = message.RequestId,
++                            Plugins = _store.List().Select(p => new Plugin { Id = p.Id, Name = p.Name, Identity = p.Identity }).ToList()
++                        });
++                        break;
++                    case "send":
++                        await HandleSendAsync(peer, message);
++                        break;
++                }
++            }
++            catch (Exception e)
++            {
++                Logger.Error<PluginCredentials>("Failed to handle plugin credentials", e);
++            }
++        }
++
++        private async Task HandleSendAsync(IPeer peer, Message message)
++        {
++            var credentials = message.Credentials ?? new List<Credential>();
++            var ids = credentials.Select(c => c.Id ?? "").ToList();
++            if (credentials.Count == 0 || credentials.Count > MaxCredentials || ids.Distinct().Count() != ids.Count || ids.Any(string.IsNullOrEmpty))
++            {
++                Logger.w<PluginCredentials>($"Rejected plugin credentials from {peer.DisplayName}: invalid list of {credentials.Count}");
++                await SendResultAsync(peer, message.RequestId!, ids.Where(id => !string.IsNullOrEmpty(id)).Distinct().Select(id => new Result { Id = id, Status = "failed" }));
++                return;
++            }
++
++            //One prompt at a time. Queueing would outlast the phone's 90 s wait.
++            if (!await _imports.WaitAsync(0))
++            {
++                Logger.w<PluginCredentials>($"Rejected plugin credentials from {peer.DisplayName}: another transfer is waiting for the TV");
++                await SendResultAsync(peer, message.RequestId!, ids.Select(id => new Result { Id = id, Status = "failed" }));
++                return;
++            }
++
++            try
++            {
++                var installed = _store.List();
++                var statuses = ids.ToDictionary(id => id, _ => "failed");
++                var accepted = new List<(Credential Credential, PluginInfo Plugin)>();
++                foreach (var credential in credentials)
++                {
++                    var plugin = installed.FirstOrDefault(p => p.Id == credential.Id);
++                    if (plugin == null || plugin.Identity != credential.Identity || credential.Auth == null)
++                        Logger.w<PluginCredentials>($"Plugin credentials for {credential.Id} do not match an installed plugin");
++                    else
++                        accepted.Add((credential, plugin));
++                }
++
++                if (accepted.Count > 0)
++                {
++                    bool confirmed;
++                    try
++                    {
++                        confirmed = await _consent(peer.DisplayName, accepted.Select(a => a.Plugin.Name).ToList(), _consentTimeout);
++                    }
++                    catch (Exception e)
++                    {
++                        Logger.Error<PluginCredentials>("Plugin credentials prompt failed", e);
++                        confirmed = false;
++                    }
++
++                    if (!confirmed)
++                        Logger.w<PluginCredentials>($"Plugin credentials from {peer.DisplayName} were declined or not answered; nothing saved");
++                    else if (!peer.IsAuthorized)
++                        Logger.w<PluginCredentials>($"{peer.DisplayName} lost its authorization while the prompt was open; nothing saved");
++                    else
++                    {
++                        foreach (var (credential, plugin) in accepted)
++                        {
++                            try
++                            {
++                                var auth = credential.Auth!;
++                                statuses[plugin.Id] = _store.Save(plugin.Id, new SourceAuth
++                                {
++                                    CookieMap = auth.CookieMap ?? new(),
++                                    Headers = auth.Headers ?? new(),
++                                    UserAgent = auth.UserAgent
++                                });
++                                //Warning, so it is in the log at the default level: a login arriving is worth a trace.
++                                Logger.w<PluginCredentials>($"Saved login for {plugin.Name} from {peer.DisplayName} ({statuses[plugin.Id]})");
++                            }
++                            catch (Exception e)
++                            {
++                                Logger.Error<PluginCredentials>($"Failed to save login for {plugin.Name}", e);
++                            }
++                        }
++                        var saved = accepted.Where(a => statuses[a.Plugin.Id] != "failed").Select(a => a.Plugin.Name).ToList();
++                        if (saved.Count > 0)
++                            StateUI.Toast(string.Join(", ", saved) + (saved.Count == 1 ? " login saved" : " logins saved"));
++                    }
++                }
++
++                await SendResultAsync(peer, message.RequestId!, ids.Select(id => new Result { Id = id, Status = statuses[id] }));
++            }
++            finally
++            {
++                _imports.Release();
++            }
++        }
++
++        private static Task SendResultAsync(IPeer peer, string requestId, IEnumerable<Result> results) =>
++            SendAsync(peer, new Message { Type = "result", RequestId = requestId, Results = results.ToList() });
++
++        private static async Task SendAsync(IPeer peer, Message message)
++        {
++            if (!peer.IsAuthorized || !peer.Connected)
++                return;
++            var json = JsonSerializer.SerializeToUtf8Bytes(message, _json);
++            if (json.Length > MaxBytes)
++                throw new InvalidOperationException("Plugin credentials reply too large");
++            await peer.SendAsync(json);
++        }
++
++        /// <summary>The same identity string Android computes, so the phone can tell the plugins are the same.</summary>
++        public static string GetIdentity(PluginConfig config, string? script)
++        {
++            script ??= "";
++            var key = config.ScriptPublicKey;
++            if (!string.IsNullOrEmpty(key))
++            {
++                try
++                {
++                    if (config.VerifySignature(script))
++                        return "signed:" + key;
++                }
++                catch (Exception)
++                {
++                    //Fall through to the script hash.
++                }
++            }
++            return "script:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script))).ToLowerInvariant();
++        }
++
++        private class SessionPeer : IPeer
++        {
++            private readonly SyncSession _session;
++            public SessionPeer(SyncSession session) => _session = session;
++            public bool IsAuthorized => _session.IsAuthorized;
++            public bool Connected => _session.Connected;
++            public string DisplayName
++            {
++                get
++                {
++                    var name = _session.RemoteDeviceName ?? StateSync.Instance.GetCachedName(_session.RemotePublicKey);
++                    return !string.IsNullOrWhiteSpace(name) ? name : _session.RemotePublicKey.Substring(0, Math.Min(8, _session.RemotePublicKey.Length));
++                }
++            }
++            public Task SendAsync(byte[] json) =>
++                _session.SendAsync(Opcode.DATA, GJSyncOpcodes.SyncPluginCredentials, json, contentEncoding: ContentEncoding.Gzip);
++        }
++
++        private class StatePluginStore : IPluginStore
++        {
++            public IReadOnlyList<PluginInfo> List() => StatePlugins.GetPlugins()
++                .Select(p => new PluginInfo(p.Config.ID, p.Config.Name, GetIdentity(p.Config, StatePlugins.GetPluginScript(p.Config.ID))))
++                .ToList();
++
++            public string Save(string id, SourceAuth auth)
++            {
++                var descriptor = StatePlugins.GetPlugin(id) ?? throw new InvalidOperationException($"Plugin {id} is not installed");
++                descriptor.SetAuth(auth);
++                try
++                {
++                    StatePlugins.UpdatePlugin(id, true);
++                    return "saved";
++                }
++                catch (Exception e)
++                {
++                    Logger.Error<PluginCredentials>($"Saved login for {id}, but reloading the plugin failed", e);
++                    return "restart";
++                }
++            }
++        }
++
++        public class Message
++        {
++            [JsonPropertyName("type")] public string? Type { get; set; }
++            [JsonPropertyName("requestId")] public string? RequestId { get; set; }
++            [JsonPropertyName("plugins")] public List<Plugin>? Plugins { get; set; }
++            [JsonPropertyName("credentials")] public List<Credential>? Credentials { get; set; }
++            [JsonPropertyName("results")] public List<Result>? Results { get; set; }
++        }
++
++        public class Plugin
++        {
++            [JsonPropertyName("id")] public string Id { get; set; } = "";
++            [JsonPropertyName("name")] public string Name { get; set; } = "";
++            [JsonPropertyName("identity")] public string Identity { get; set; } = "";
++        }
++
++        public class Credential
++        {
++            [JsonPropertyName("id")] public string? Id { get; set; }
++            [JsonPropertyName("identity")] public string? Identity { get; set; }
++            [JsonPropertyName("auth")] public SerializedAuth? Auth { get; set; }
++        }
++
++        public class SerializedAuth
++        {
++            [JsonPropertyName("cookieMap")] public Dictionary<string, Dictionary<string, string>>? CookieMap { get; set; }
++            [JsonPropertyName("headers")] public Dictionary<string, Dictionary<string, string>>? Headers { get; set; }
++            [JsonPropertyName("userAgent")] public string? UserAgent { get; set; }
++        }
++
++        public class Result
++        {
++            [JsonPropertyName("id")] public string Id { get; set; } = "";
++            [JsonPropertyName("status")] public string Status { get; set; } = "failed";
++        }
++    }
++}
+diff --git a/Grayjay.Desktop.Tests/PluginCredentialsTests.cs b/Grayjay.Desktop.Tests/PluginCredentialsTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d596fab047c3caa226ea0fab719207edce1c05b5
+--- /dev/null
++++ b/Grayjay.Desktop.Tests/PluginCredentialsTests.cs
+@@ -0,0 +1,201 @@
++using System.Security.Cryptography;
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using Grayjay.ClientServer.Sync;
++using Grayjay.Engine;
++
++namespace Grayjay.Desktop.Tests
++{
++    [TestClass]
++    public class PluginCredentialsTests
++    {
++        private const string YouTubeId = "35ae969a-a7db-11ed-afa1-0242ac120002";
++        private const string Identity = "signed:KEY";
++
++        private class FakePeer : PluginCredentials.IPeer
++        {
++            public bool IsAuthorized { get; set; } = true;
++            public bool Connected { get; set; } = true;
++            public string DisplayName => "Pixel";
++            public List<JsonObject> Sent { get; } = new();
++            public Task SendAsync(byte[] json)
++            {
++                lock (Sent) Sent.Add(JsonNode.Parse(json)!.AsObject());
++                return Task.CompletedTask;
++            }
++        }
++
++        private class FakeStore : PluginCredentials.IPluginStore
++        {
++            public List<(string Id, SourceAuth Auth)> Saved { get; } = new();
++            public IReadOnlyList<PluginCredentials.PluginInfo> List() => new[]
++            {
++                new PluginCredentials.PluginInfo(YouTubeId, "YouTube", Identity),
++                new PluginCredentials.PluginInfo("other", "Other", "script:abc")
++            };
++            public string Save(string id, SourceAuth auth)
++            {
++                Saved.Add((id, auth));
++                return "saved";
++            }
++        }
++
++        private static byte[] Json(object o) => JsonSerializer.SerializeToUtf8Bytes(o);
++
++        private static object Credential(string id, string identity = Identity) => new
++        {
++            id,
++            identity,
++            auth = new
++            {
++                cookieMap = new Dictionary<string, Dictionary<string, string>> { [".youtube.com"] = new() { ["SID"] = "fake-sid" } },
++                userAgent = "UA"
++            }
++        };
++
++        private static byte[] Send(params object[] credentials) => Json(new { type = "send", requestId = "r1", credentials });
++
++        private static (PluginCredentials Handler, FakePeer Peer, FakeStore Store, List<string> Asked) Create(bool enabled = true, Func<Task<bool>>? answer = null)
++        {
++            var asked = new List<string>();
++            var store = new FakeStore();
++            var handler = new PluginCredentials(() => enabled, store, async (device, plugins, timeout) =>
++            {
++                lock (asked) asked.Add(device + ": " + string.Join(",", plugins));
++                return answer != null ? await answer() : true;
++            }, TimeSpan.FromSeconds(75));
++            return (handler, new FakePeer(), store, asked);
++        }
++
++        private static string[] Statuses(JsonObject reply) =>
++            reply["results"]!.AsArray().Select(r => r!["id"]!.GetValue<string>() + "=" + r["status"]!.GetValue<string>()).ToArray();
++
++        [TestMethod]
++        public void Identity_MatchesAndroid()
++        {
++            var config = new PluginConfig { ID = "x", Name = "x" };
++            Assert.AreEqual("script:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", PluginCredentials.GetIdentity(config, "abc"));
++
++            using var rsa = RSA.Create(2048);
++            var script = "source.enable = function() {};";
++            config.ScriptPublicKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
++            config.ScriptSignature = Convert.ToBase64String(rsa.SignData(Encoding.UTF8.GetBytes(script), HashAlgorithmName.SHA512, RSASignaturePadding.Pkcs1));
++            Assert.AreEqual("signed:" + config.ScriptPublicKey, PluginCredentials.GetIdentity(config, script));
++            //A script that does not match its signature is identified by its hash, as on Android.
++            StringAssert.StartsWith(PluginCredentials.GetIdentity(config, script + " "), "script:");
++            config.ScriptSignature = null!;
++            StringAssert.StartsWith(PluginCredentials.GetIdentity(config, script), "script:");
++        }
++
++        [TestMethod]
++        public async Task List_ReturnsInstalledPlugins()
++        {
++            var (handler, peer, _, asked) = Create();
++            await handler.HandleAsync(peer, Json(new { type = "list", requestId = "r0", unknownKey = 1 }));
++            var reply = peer.Sent.Single();
++            Assert.AreEqual("plugins", reply["type"]!.GetValue<string>());
++            Assert.AreEqual("r0", reply["requestId"]!.GetValue<string>());
++            Assert.AreEqual(YouTubeId, reply["plugins"]![0]!["id"]!.GetValue<string>());
++            Assert.AreEqual(Identity, reply["plugins"]![0]!["identity"]!.GetValue<string>());
++            Assert.IsNull(reply["results"], "Android cannot decode null lists, so they are left out");
++            Assert.AreEqual(0, asked.Count, "Listing needs no prompt");
++        }
++
++        [TestMethod]
++        public async Task NotServerMode_RepliesUnsupported()
++        {
++            var (handler, peer, store, asked) = Create(enabled: false);
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            Assert.AreEqual("unsupported", peer.Sent.Single()["type"]!.GetValue<string>());
++            Assert.AreEqual(0, store.Saved.Count);
++            Assert.AreEqual(0, asked.Count);
++        }
++
++        [TestMethod]
++        public async Task UnauthorizedOrOversized_Ignored()
++        {
++            var (handler, peer, store, asked) = Create();
++            peer.IsAuthorized = false;
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            peer.IsAuthorized = true;
++            peer.Connected = false;
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            peer.Connected = true;
++            await handler.HandleAsync(peer, new byte[PluginCredentials.MaxBytes + 1]);
++            await handler.HandleAsync(peer, Encoding.UTF8.GetBytes("not json"));
++            await handler.HandleAsync(peer, Json(new { type = "result", requestId = "r9" }));
++            Assert.AreEqual(0, peer.Sent.Count);
++            Assert.AreEqual(0, store.Saved.Count);
++            Assert.AreEqual(0, asked.Count);
++        }
++
++        [TestMethod]
++        public async Task InvalidLists_FailWithoutPrompt()
++        {
++            var (handler, peer, store, asked) = Create();
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId), Credential(YouTubeId)));
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=failed" }, Statuses(peer.Sent.Last()));
++
++            await handler.HandleAsync(peer, Send(Enumerable.Range(0, 101).Select(i => Credential("p" + i)).ToArray()));
++            Assert.AreEqual(101, Statuses(peer.Sent.Last()).Count(s => s.EndsWith("=failed")));
++
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId, "signed:SOMEONE-ELSE"), Credential("missing")));
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=failed", "missing=failed" }, Statuses(peer.Sent.Last()));
++
++            Assert.AreEqual(0, store.Saved.Count);
++            Assert.AreEqual(0, asked.Count);
++        }
++
++        [TestMethod]
++        public async Task Accepted_SavesLogin()
++        {
++            var (handler, peer, store, asked) = Create();
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId), Credential("missing")));
++            CollectionAssert.AreEqual(new[] { "Pixel: YouTube" }, asked);
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=saved", "missing=failed" }, Statuses(peer.Sent.Single()));
++            var (id, auth) = store.Saved.Single();
++            Assert.AreEqual(YouTubeId, id);
++            Assert.AreEqual("fake-sid", auth.CookieMap[".youtube.com"]["SID"]);
++            Assert.IsNotNull(auth.Headers);
++            Assert.AreEqual("UA", auth.UserAgent);
++        }
++
++        [TestMethod]
++        public async Task Declined_SavesNothing()
++        {
++            var (handler, peer, store, _) = Create(answer: () => Task.FromResult(false));
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=failed" }, Statuses(peer.Sent.Single()));
++            Assert.AreEqual(0, store.Saved.Count);
++        }
++
++        [TestMethod]
++        public async Task AuthorizationRevokedDuringPrompt_SavesNothing()
++        {
++            FakePeer? peerRef = null;
++            var (handler, peer, store, _) = Create(answer: () => { peerRef!.IsAuthorized = false; return Task.FromResult(true); });
++            peerRef = peer;
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            Assert.AreEqual(0, store.Saved.Count);
++        }
++
++        [TestMethod]
++        public async Task SecondSendWhilePromptOpen_FailsAtOnce()
++        {
++            var gate = new TaskCompletionSource<bool>();
++            var (handler, peer, store, asked) = Create(answer: () => gate.Task);
++            var first = handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            while (asked.Count == 0) await Task.Delay(10);
++
++            await handler.HandleAsync(peer, Send(Credential(YouTubeId)));
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=failed" }, Statuses(peer.Sent.Single()));
++            Assert.AreEqual(1, asked.Count, "The second transfer must not open another prompt");
++
++            gate.SetResult(true);
++            await first;
++            CollectionAssert.AreEqual(new[] { YouTubeId + "=saved" }, Statuses(peer.Sent.Last()));
++            Assert.AreEqual(1, store.Saved.Count);
++        }
++    }
++}
+diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e427c9c1f43a0692ffaa4079062c04783f3cb4ad
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/overlays/OverlayPluginCredentialsDialog/index.tsx
+@@ -0,0 +1,72 @@
++import { Component, createSignal, onCleanup } from 'solid-js';
++import OverlayCustomDialog from '../OverlayCustomDialog';
++import { CustomDialogLocal } from '../OverlayRoot';
++import Button from '../../components/buttons/Button';
++
++import iconDeviceUnknown from "../../assets/icons/ic_device_unknown.svg"
++
++export interface OverlayPluginCredentialsDialogProps {
++  dialog: CustomDialogLocal
++};
++
++//Asks before a login sent from a phone over Sync is saved. Decline comes first, so it has the focus,
++//and a stray OK press cannot accept.
++const OverlayPluginCredentialsDialog: Component<OverlayPluginCredentialsDialogProps> = (props: OverlayPluginCredentialsDialogProps) => {
++  const data = () => props.dialog.data$() ?? {};
++  const plugins = () => (data().Plugins as string[] | undefined)?.join(", ") ?? "a plugin";
++
++  const [secondsLeft$, setSecondsLeft] = createSignal<number>(data().TimeoutSeconds ?? 75);
++  const timer = setInterval(() => setSecondsLeft(Math.max(0, secondsLeft$() - 1)), 1000);
++  onCleanup(() => clearInterval(timer));
++
++  let answered = false;
++  function accept() {
++    if (answered) return;
++    answered = true;
++    props.dialog.action!('accept', '');
++  }
++
++  function decline() {
++    if (answered) return;
++    answered = true;
++    props.dialog.action!('decline', '');
++  }
++
++  return (
++    <OverlayCustomDialog hideHeader={true} onRootClick={() => decline()} focusScope={true}>
++      <div style="text-align: center; max-width: 560px;">
++        <div>
++          <img src={iconDeviceUnknown} style="width: 100px" />
++        </div>
++        <h2>Save login from {data().DeviceName}?</h2>
++        <div>{data().DeviceName} wants to sign this server in to: {plugins()}.</div>
++        <div style="margin-top: 8px;">The server will use the account that is signed in on that device. Anyone using this server will be able to use it.</div>
++        <div style="margin-top: 8px; opacity: 0.6;">Declines automatically in {secondsLeft$()} s.</div>
++        <div style="text-align: right; margin-top: 12px;">
++          <Button text='Decline' onClick={(ev) => {
++            decline();
++            ev.stopPropagation();
++          }} style={{"margin-right": "8px"}} focusableOpts={{
++            onPress: decline,
++            onBack: () => {
++              decline();
++              return true;
++            }
++          }}></Button>
++          <Button text='Save login' onClick={(ev) => {
++            accept();
++            ev.stopPropagation();
++          }} focusableOpts={{
++            onPress: accept,
++            onBack: () => {
++              decline();
++              return true;
++            }
++          }}></Button>
++        </div>
++      </div>
++    </OverlayCustomDialog>
++  );
++};
++
++export default OverlayPluginCredentialsDialog;
+diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
+index 8145fc416b5c0771e3c1318ba2dda7d014dd6f9e..1d8e8840a699515d7abe3608c38b9384e17896a4 100644
+--- a/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
++++ b/Grayjay.Desktop.Web/src/overlays/OverlayRoot/index.tsx
+@@ -16,6 +16,7 @@ import OverlayImportDialog from '../OverlayImportDialog';
+ import OverlayImportSubscriptionsDialog from '../OverlayImportSubscriptionsDialog';
+ import OverlaySyncStatusDialog from '../OverlaySyncStatusDialog';
+ import OverlaySyncConfirmDialog from '../OverlaySyncConfirmDialog';
++import OverlayPluginCredentialsDialog from '../OverlayPluginCredentialsDialog';
+ import { OverlayRequest } from '../OverlayModals';
+ import OverlayImportPlaylistsDialog from '../OverlayImportPlaylistsDialog';
+ import OverlayToasts from '../OverlayToasts';
+@@ -128,6 +129,9 @@ const OverlayRoot: Component<OverlayRootProps> = (props: OverlayRootProps) => {
+             case "syncConfirm":
+               ui = () => <OverlaySyncConfirmDialog dialog={dialogLocal}></OverlaySyncConfirmDialog>
+               break;
++            case "pluginCredentials":
++              ui = () => <OverlayPluginCredentialsDialog dialog={dialogLocal}></OverlayPluginCredentialsDialog>
++              break;
+             case "syncStatus":
+               ui = () => <OverlaySyncStatusDialog dialog={dialogLocal}></OverlaySyncStatusDialog>
+               break;
+-- 
+2.43.0
+

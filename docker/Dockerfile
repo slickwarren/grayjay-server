@@ -37,6 +37,19 @@ RUN useradd --create-home --uid 1000 grayjay \
     && mkdir -p /data \
     && chown grayjay:grayjay /data
 COPY --from=build /out /app
+# The license asks that every copy carry its terms, and that a modified copy say it was modified.
+COPY LICENSE.md /app/LICENSE.md
+COPY <<'EOF' /app/NOTICE
+This is a modified copy of Grayjay Desktop, by FUTO Holdings, Inc.
+Source: https://gitlab.futo.org/videostreaming/Grayjay.Desktop
+
+It was built with grayjay-server (https://github.com/slickwarren/grayjay-server), which applies
+the patches in that repository's patches/ folder to FUTO's source. They add a token-protected
+server mode that other devices on the LAN, such as a TV, can use, and make the UI work with a TV
+remote. This build is not made or endorsed by FUTO.
+
+Grayjay is licensed under the Source First License 1.1: see LICENSE.md next to this file.
+EOF
 ENV XDG_DATA_HOME=/data
 USER grayjay
 WORKDIR /data

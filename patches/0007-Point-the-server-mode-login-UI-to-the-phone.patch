@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Wed, 09 Dec 2026 21:51:42 -0800
+Subject: [PATCH 7/8] Point the server mode login UI to the phone
+
+In server mode the plugin page showed a dead "Login (Unavailable in Server
+Mode)" button, and the "Login required" dialog's Login button sent a request
+that could only fail.
+
+- The plugin page now shows a focusable "Log in from your phone" button. It
+  opens a dialog with the steps on the phone (log in, pair this server from the
+  phone's TV menu, Send credentials) and a button to the Sync page, where the
+  pairing code is.
+- The "Login required" dialog opens the same dialog in server mode.
+- Logging out no longer asks to restart before logging in again in server
+  mode. That notice is about the login window's browser cookies, and server
+  mode has no login window.
+- The steps also say what to do when the phone stops with a relay error:
+  turn off Relay Pairing on the phone. See the next patch for why.
+- The steps follow the phone's screens: after pairing, the phone's TV setup
+  goes straight on to sending plugin logins.
+---
+ .../Controllers/SourcesController.cs          |  4 +-
+ .../OverlayPhoneLoginDialog/index.tsx         | 71 +++++++++++++++++++
+ .../pages/subpages/SourceDetails/index.tsx    |  9 ++-
+ Grayjay.Desktop.Web/src/state/UIOverlay.tsx   | 15 ++++
+ 4 files changed, 97 insertions(+), 2 deletions(-)
+
+diff --git a/Grayjay.ClientServer/Controllers/SourcesController.cs b/Grayjay.ClientServer/Controllers/SourcesController.cs
+index 08ee3b7383eaa204081df2cbd1edbe349267c264..c266ea71de64f2017d47bae0d18b5d8625eebd69 100644
+--- a/Grayjay.ClientServer/Controllers/SourcesController.cs
++++ b/Grayjay.ClientServer/Controllers/SourcesController.cs
+@@ -356,7 +356,9 @@ namespace Grayjay.ClientServer.Controllers
+                 if(id != StateDeveloper.DEV_ID)
+                     StatePlugins.UpdatePlugin(id, true);
+             }
+-            _ = StateUI.Dialog("", "Please restart Grayjay before logging in again", "Grayjay does not clear past cookies yet after logout, please restart before trying to login again, or it will reuse your current login.", null, 0, new StateUI.DialogAction("Ok", () => { }));
++            //Only the login window's browser keeps old cookies, and server mode has none.
++            if (GrayjayServer.Instance?.ServerMode != true)
++                _ = StateUI.Dialog("", "Please restart Grayjay before logging in again", "Grayjay does not clear past cookies yet after logout, please restart before trying to login again, or it will reuse your current login.", null, 0, new StateUI.DialogAction("Ok", () => { }));
+             return true;
+         }
+ 
+diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..209b6f2081b9f262894b7f88fe0fabd951cde6eb
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/overlays/OverlayPhoneLoginDialog/index.tsx
+@@ -0,0 +1,71 @@
++import { Component } from 'solid-js';
++import { useNavigate } from '@solidjs/router';
++import OverlayCustomDialog from '../OverlayCustomDialog';
++import Button from '../../components/buttons/Button';
++import UIOverlay from '../../state/UIOverlay';
++
++import iconDevice from "../../assets/icons/ic_device.svg"
++
++export interface OverlayPhoneLoginDialogProps {
++  pluginName?: string
++};
++
++//Server mode has no browser to sign in with, so logins come from Grayjay on an Android phone, over Sync.
++const OverlayPhoneLoginDialog: Component<OverlayPhoneLoginDialogProps> = (props: OverlayPhoneLoginDialogProps) => {
++  let navigate: ((to: string) => void) | undefined;
++  try {
++    navigate = useNavigate();
++  } catch {
++    navigate = undefined;
++  }
++  const plugin = () => props.pluginName ?? "this plugin";
++
++  function close() {
++    UIOverlay.dismiss();
++    return true;
++  }
++
++  function openSync() {
++    UIOverlay.dismiss();
++    if (navigate)
++      navigate("/web/sync");
++    else
++      window.location.assign("/web/sync");
++  }
++
++  return (
++    <OverlayCustomDialog hideHeader={true} onRootClick={() => close()} focusScope={true}>
++      <div style="max-width: 620px;">
++        <div style="text-align: center;">
++          <img src={iconDevice} style="width: 80px" />
++          <h2>Log in to {plugin()} from your phone</h2>
++        </div>
++        <div>This server can't open a sign-in page. Log in on your Android phone instead, and send the login here:</div>
++        <ol style="padding-left: 22px; line-height: 1.5;">
++          <li>On your phone, open Grayjay (version 402 or later) and log in to {plugin()}.</li>
++          <li>In the phone's menu (More), open TV, then Add TV, Android TV, Yes, it's installed, and Scan pairing code. Scan the code on this server's Sync page. If this screen asks to approve the phone, do it within about 10 seconds.</li>
++          <li>The phone goes on to Send plugin credentials: choose Choose plugins, tick {plugin()}, then Continue. Choose Save login when this screen asks. (To send again later: TV, then this server under Your TVs, then Send credentials.)</li>
++        </ol>
++        <div style="opacity: 0.6;">Your phone has to be on the same home network as this server. If the phone says a relayed transport request failed, turn off Relay Pairing in its Synchronization settings, restart Grayjay on the phone, and scan again.</div>
++        <div style="text-align: right; margin-top: 12px;">
++          <Button text='Open Sync page' onClick={(ev) => {
++            openSync();
++            ev.stopPropagation();
++          }} style={{"margin-right": "8px"}} focusableOpts={{
++            onPress: openSync,
++            onBack: close
++          }}></Button>
++          <Button text='Close' onClick={(ev) => {
++            close();
++            ev.stopPropagation();
++          }} focusableOpts={{
++            onPress: close,
++            onBack: close
++          }}></Button>
++        </div>
++      </div>
++    </OverlayCustomDialog>
++  );
++};
++
++export default OverlayPhoneLoginDialog;
+diff --git a/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx b/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
+index 858edf86f5ef4754042bbfd3f1519309f93fc61e..e41339be6c2b06808182aaffae3d5ffea2b043f2 100644
+--- a/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
++++ b/Grayjay.Desktop.Web/src/pages/subpages/SourceDetails/index.tsx
+@@ -208,7 +208,14 @@ const SourceDetails: Component<SourceDetailsProps> = (props: SourceDetailsProps)
+             <Show when={!!sourceResource$()?.config?.authentication}>
+               <Show when={!sourceResource$()?.hasLoggedIn}>
+                 <Show when={StateGlobal.settings$()?.object?.info?.mode == "Server"}>
+-                  <Button style={{width: "calc(100% - 30px)", "margin-bottom": "10px", "opacity": 0.5}} text='Login (Unavailable in Server Mode)'></Button>
++                  <Button style={{width: "calc(100% - 30px)", "margin-bottom": "10px"}} text='Log in from your phone' onClick={()=>UIOverlay.overlayPhoneLogin(sourceResource$()?.config?.name)} focusableOpts={{
++                    groupId: 'plugin-settings',
++                    groupEscapeTo: {
++                      left: ['sources']
++                    },
++                    groupType: 'vertical',
++                    onPress: () => UIOverlay.overlayPhoneLogin(sourceResource$()?.config?.name)
++                  }}></Button>
+                 </Show>
+                 <Show when={StateGlobal.settings$()?.object?.info?.mode != "Server"}>
+                   <Button style={{width: "calc(100% - 30px)", "margin-bottom": "10px"}} text='Login' onClick={()=>login(sourceResource$()!.config.id)} focusableOpts={{
+diff --git a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
+index e4d88217f0bc071d7410a82d15f4301d62337973..79df16d413c15c35d88005c9814ff9cde17b1c7e 100644
+--- a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
++++ b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
+@@ -28,6 +28,7 @@ import iconCheck from "../assets/icons/icon_checkmark.svg"
+ import iconWarning from "../assets/icons/icon_warning.svg"
+ import OverlaySourceInstall from "../overlays/OverlaySourceInstall";
+ import OverlaySyncNewDeviceDialog from "../overlays/OverlaySyncNewDeviceDialog";
++import OverlayPhoneLoginDialog from "../overlays/OverlayPhoneLoginDialog";
+ import { SyncDevice } from "../backend/models/sync/SyncDevice";
+ import OverlaySelectOnlineSyncDeviceDialog from "../overlays/OverlaySelectOnlineSyncDevice";
+ import OverlayDownloadMultipleDialog from "../overlays/OverlayDownloadMultipleDialog";
+@@ -201,6 +202,13 @@ export interface UIOverlay {
+           )
+         });
+       },
++      overlayPhoneLogin(pluginName?: string) {
++        this.overlay({
++          custom: () => (
++            <OverlayPhoneLoginDialog pluginName={pluginName} />
++          )
++        });
++      },
+       overlayShare(str?: string) {
+         if (!str) {
+           return;
+@@ -509,6 +517,13 @@ export interface UIOverlay {
+                         {
+                           title: "Login",
+                           onClick: ()=>{
++                            if (StateGlobal.settings$()?.object?.info?.mode == "Server") {
++                              //No sign-in window in server mode: the login comes from a phone.
++                              if(back)
++                                back();
++                              this.overlayPhoneLogin(error.pluginName);
++                              return;
++                            }
+                             SourcesBackend.login(error.pluginID!);
+                             if(back)
+                               back();
+-- 
+2.43.0
+

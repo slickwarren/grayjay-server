@@ -41,7 +41,7 @@ The patches fix exactly that and nothing else. The goals:
    Then, on the server:
    - It backs up the data volume while the container is stopped.
    - It replaces the container, on the same data volume.
-   - It checks the new container: unpaired requests get 401, a paired client gets this image's UI, the license state and the number of enabled plugins are unchanged, and there are no restarts.
+   - It checks the new container: unpaired requests get 401, a paired client gets this image's UI, the license state, the number of enabled plugins and the number of logged-in plugins are unchanged, and there are no restarts.
    - If a check fails, it restores the backup, starts the previous image again, and says ROLLED BACK.
 
 ```
@@ -109,6 +109,27 @@ Set these in `deploy.env` (git-ignored), or in the environment:
 The container runs with `--network host`. The TV must reach the UI on port 11338 and the media proxy on 11339, and casting discovery needs it too.
 It also gets the Watchtower label `com.centurylinklabs.watchtower.enable=false`, so Watchtower never swaps it for an unrelated image of the same name.
 
+## Signing in to YouTube
+
+The server has no browser window to sign in with. Instead, you sign in on Grayjay for Android and send that login to the server over Sync, Grayjay's end-to-end encrypted link between your own devices.
+This is FUTO's own "Send credentials" feature, which they built for Android TVs; patch 0006 lets the server receive it.
+
+You need Grayjay for Android 402 or later, signed in to the plugin, on the same home network as the server.
+In the phone's Grayjay settings, turn off **Relay Pairing** (under Synchronization) and restart the app. While it is on, the phone first asks FUTO's relay to reach the server, and the server is never on the relay, so pairing stops with "Relayed transport request … failed with code 8" before it tries your home network.
+
+1. **TV:** open the plugin's page under Sources and choose **Log in from your phone**, then **Open Sync page**. Turn Sync on if asked. The page shows a pairing QR code.
+2. **Phone:** in Grayjay's menu (**More**), open **TV**, then **Add TV**, **Android TV**, **Yes, it's installed** and **Scan pairing code**, and scan the code. If the TV asks to approve the phone, do it within about 10 seconds: the phone stops waiting after that, and you scan again.
+3. **Phone:** the setup goes on to **Send plugin credentials?** Choose **Choose plugins**, tick the plugin, then **Continue**. Later you can send again from **TV**, then the server under **Your TVs**, then **Send credentials**.
+4. **TV:** a prompt asks before anything is saved. **Decline** has the focus, so press Right, then OK on **Save login**. With no answer, it declines after 75 seconds.
+
+Things to know:
+
+- The server and the phone then share one login. The server keeps its cookies fresh by itself, with upstream's cookie renewal, which needs no browser.
+- Anyone who can use the server uses that account.
+- Google may see a login used from a server as unusual. Projects that use YouTube cookies outside a browser, such as yt-dlp, warn that this can get an account suspended. A second account is the careful choice.
+- Sync stays on your home network: in server mode it never uses FUTO's relay (patch 0008). The phone has to be on the same network to send a login. Sync stays off until you turn it on.
+- To sign out, choose **Logout** on the plugin's page.
+
 ## Automatic updates
 
 The server can keep itself up to date. Early each morning, a systemd timer checks upstream. When upstream has a new release, the timer builds it with the patches and swaps the container.
@@ -161,6 +182,9 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0003](patches/0003-Let-a-TV-remote-drive-the-player-controls-and-submit.patch) | TV remote drives the player controls; the on-screen keyboard's Done key submits |
 | [0004](patches/0004-Make-the-TV-mini-player-reachable-with-a-remote.patch) | TV remote can get back to the mini player, or stop it, from anywhere |
 | [0005](patches/0005-Make-captions-and-error-dialogs-work-on-a-TV.patch) | Captions work on remote players; on a TV, error dialogs show over the player and take the remote |
+| [0006](patches/0006-Receive-plugin-logins-from-a-phone-over-Sync.patch) | The server takes plugin logins sent from Grayjay for Android over Sync, after a prompt on the TV |
+| [0007](patches/0007-Point-the-server-mode-login-UI-to-the-phone.patch) | Login buttons in server mode explain how to log in from the phone, instead of doing nothing |
+| [0008](patches/0008-Keep-Sync-on-the-local-network-in-server-mode.patch) | Sync in server mode stays on the local network (no FUTO relay), with a pairing code Android's TV list accepts |
 
 In detail:
 
@@ -191,6 +215,16 @@ In detail:
   - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.
   - The key-hint box, which names keyboard and gamepad keys, is not shown.
   - Full screen is the player's own full-screen layout, not the browser's fullscreen. The browser's put the player above every dialog and toast, so an error while a video loaded showed only a spinner, and the remote couldn't reach the dialog.
+- **Logins from a phone** (sync opcode 207, the protocol of Android's `TvPluginCredentials`):
+  - The phone asks for the server's plugins, and the server answers with the identity strings Android computes: `signed:` and the script's key, or `script:` and its SHA-256. The phone only offers plugins that match.
+  - Nothing is saved until someone at the TV accepts. Decline comes first and has the focus, Back declines, and an unanswered prompt declines after 75 seconds, before the phone gives up at 90.
+  - One prompt at a time. Only devices that are paired and connected are heard, and messages over 2 MB or 100 entries are refused.
+  - A saved or declined login is logged at the default level, with the device's name. Cookie values are never logged.
+  - Builds that are not in server mode answer that they don't support it, as upstream does.
+- **Login buttons in server mode.** The plugin page's dead "Login (Unavailable in Server Mode)" is now **Log in from your phone**, with the steps on the phone and a button to the Sync page. The "Login required" dialog opens the same steps.
+  Logout no longer asks for a restart, which only concerns the login window's browser cookies.
+- **Sync without the relay.** In server mode all five relay settings are forced off. The pairing QR code already holds the server's local addresses and port 12315, so the phone connects directly.
+  The pairing code also gives the server's key without base64 padding, as Android writes keys. Android compares keys as text, and with the padding its list of TVs never showed the server, so Send credentials was unreachable.
 - **No self-updater in server mode.** It would replace this build with an upstream one.
 
 ## Which upstream gets built
@@ -228,13 +262,15 @@ Note that `deploy.sh build` resets `.build/Grayjay.Desktop` to upstream plus the
 
 - **Firewall:** only the TV needs ports 11338 and 11339. With ufw, for example:
   `sudo ufw allow from <tv-ip> to any port 11338:11339 proto tcp`
+  Sending a login from a phone also needs Sync's TCP port 12315 from the phone, and mDNS (UDP 5353), with which the phone finds the server again later:
+  `sudo ufw allow from 192.168.1.0/24 to any port 12315 proto tcp` and `sudo ufw allow from 192.168.1.0/24 to any port 5353 proto udp`
 - **Rotating the token:** delete `server_token` from the data volume, restart the container, and rebuild the TV app with the new token.
 - **Backups hold secrets:** the volume backups in `backups/` contain the pairing token and the license. They are readable only by the deploying user (mode 0600, in a 0700 directory).
 - **Known limits:**
   - Traffic is plain HTTP on the LAN, including the token during pairing.
   - Media URLs on 11339 are unauthenticated capability URLs: random GUIDs, valid while registered.
   - One shared session: the TV and any other paired browser drive the same player.
-  - Plugin sign-in (for example YouTube login), captchas, and import/export are unavailable. Upstream needs a desktop window (CEF) for those.
+  - Signing in on the server itself, captchas, and import/export are unavailable. Upstream needs a desktop window (CEF) for those. Logins come from a phone instead: see [Signing in to YouTube](#signing-in-to-youtube).
   - The server can take a while to stop. `docker stop` falls back to killing it after the timeout.
 
 ## Related
@@ -246,3 +282,7 @@ Note that `deploy.sh build` resets `.build/Grayjay.Desktop` to upstream plus the
 
 Grayjay is © FUTO and licensed under the Source First License 1.1. The patches modify Grayjay, so they,
 and any image built with them, fall under that license: free for non-commercial use, like Grayjay itself.
+
+[`LICENSE.md`](LICENSE.md) is a copy of those terms, because the license asks that anyone who passes on any
+part of the software also pass on its terms. Every image carries them too: `/app/LICENSE.md`, plus
+`/app/NOTICE`, which says the copy was modified, by whom, and where the changes are.
