@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 17:53:00 -0800
-Subject: [PATCH 10/10] Add a Caption Size setting
+Subject: [PATCH 10/11] Add a Caption Size setting
 
 Captions are always 24px. On a TV that is about 2% of the screen's
 height, too small to read from across a room.

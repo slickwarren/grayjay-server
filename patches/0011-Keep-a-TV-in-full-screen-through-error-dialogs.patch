@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 18:04:32 -0800
+Subject: [PATCH 11/11] Keep a TV in full screen through error dialogs
+
+When a video failed, the player left full screen before showing the
+error, and on a TV the remote then had no way back: the control bar
+offered only play/pause and settings, so the only route was to go back
+to the home page and reopen the video from the mini player.
+
+- On a TV, an error dialog no longer takes the player out of full
+  screen. Leaving it was for the browser's fullscreen, which would hide
+  the dialog, but a TV's full screen is the player's own layout, under
+  dialogs, since "Make captions and error dialogs work on a TV". Back
+  still leaves full screen as before.
+- The control bar's fullscreen button is now one the remote selects:
+  Down, then Right to it, then OK enters or leaves full screen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../contentDetails/VideoDetailView/index.tsx        |  5 ++++-
+ .../components/player/PlayerControlsView/index.tsx  |  2 +-
+ .../src/components/player/VideoPlayerView/index.tsx | 13 ++++++++++---
+ 3 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+index 1124903..40dbe6d 100644
+--- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+@@ -520,7 +520,10 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+         const stopAndAsk = kind === "dash-decode" || nvi === undefined || isDrmError || kind === "ump-attestation";
+         if (stopAndAsk) {
+             console.error("Playback error: " + error, { errorCounter, kind });
+-            exitFullscreen();
++            // Full screen would hide the dialog, except on a TV: there full screen is the player's own layout, under
++            // dialogs, and leaving it there stranded the viewer outside full screen.
++            if (!isTvRemote)
++                exitFullscreen();
+             if (kind === "drm-unsupported") {
+                 // The desktop app gets the CDM later through its updater; a browser without EME never will.
+                 const isDesktopApp = !!window.customElements?.get('justcef-view');
+diff --git a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+index 0f6f817..f199a4c 100644
+--- a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+@@ -611,7 +611,7 @@ const PlayerControlsView: Component<PlayerControlsProps> = (props) => {
+ 
+             <div class={styles.buttonContainer} style={props.rightButtonContainerStyle}>
+                 <Show when={props.handleFullscreen}>
+-                    <img src={fullscreen} class={styles.fullscreen} alt="fullscreen" onClick={onFullscreen} onDblClick={(e) => e.stopPropagation()} />
++                    <img src={fullscreen} class={styles.fullscreen} alt="fullscreen" data-tv-control onClick={onFullscreen} onDblClick={(e) => e.stopPropagation()} />
+                 </Show>
+                 <Show when={props.handleTheatre}>
+                     <img src={iconTheatre} class={styles.theatre} alt="theatre" onClick={onTheatre} onDblClick={(e) => e.stopPropagation()} />
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index bfb9037..167b079 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -307,6 +307,13 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+         }
+     };
+ 
++    // Before a dialog: the browser's fullscreen would hide it. On a TV full screen is the player's own layout, under dialogs,
++    // so it stays: leaving it stranded the viewer outside full screen.
++    const leaveFullscreenForDialog = async () => {
++        if (!isTvRemote)
++            await syncFullscreenToDom(false);
++    };
++
+     createEffect(() => {
+         syncFullscreenToDom(!!props.fullscreen);
+     });
+@@ -401,7 +408,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+             if (currentTag !== selectionTag) return;
+             if (error instanceof ExceptionModel) {
+                 // Menu source changes have no dialog handler above them, and dialogs render outside the fullscreen player.
+-                await syncFullscreenToDom(false);
++                await leaveFullscreenForDialog();
+                 UIOverlay.overlayError(error, { retry: () => changeSourceToSetSource(source) });
+                 return;
+             }
+@@ -422,7 +429,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+             if (currentTag !== selectionTag || (ex instanceof DOMException && ex.name === 'AbortError')) return;
+             if (ex instanceof PlaybackSetupCancelled) {
+                 setIsLoading(false);
+-                await syncFullscreenToDom(false);
++                await leaveFullscreenForDialog();
+                 UIOverlay.overlay({
+                     dialog: {
+                         title: "Protected playback setup cancelled",
+@@ -1947,7 +1954,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                 console.error("Failed to update cast playback", error);
+                 if (error instanceof ExceptionModel) {
+                     // The backend refuses DRM sources with a dialog; stay in cast mode and leave fullscreen so it shows.
+-                    await syncFullscreenToDom(false);
++                    await leaveFullscreenForDialog();
+                     UIOverlay.overlayError(error);
+                 } else {
+                     onError(`Casting failed: ${error instanceof Error ? error.message : String(error)}`, true, "generic", true);

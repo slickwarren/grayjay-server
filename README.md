@@ -230,6 +230,7 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0008](patches/0008-Keep-Sync-on-the-local-network-in-server-mode.patch) | Sync in server mode stays on the local network (no FUTO relay), with a pairing code Android's TV list accepts |
 | [0009](patches/0009-Add-a-Captions-by-Default-setting.patch) | A **Captions by Default** player setting turns captions on for every video that has them in your language |
 | [0010](patches/0010-Add-a-Caption-Size-setting.patch) | A **Caption Size** player setting makes captions up to three times larger, for reading from across the room |
+| [0011](patches/0011-Keep-a-TV-in-full-screen-through-error-dialogs.patch) | On a TV, error dialogs no longer take the player out of full screen, and the remote can select the fullscreen button |
 
 In detail:
 
@@ -259,13 +260,14 @@ In detail:
   - Play/Pause, Fast-forward and Rewind become the player's Space, L and J.
   - The on-screen keyboard's Done key submits like Enter.
   - The D-pad drives focus navigation like a gamepad, and Up/Down leave text fields.
-  - In the player, the D-pad shows the controls, and Down selects the control bar: play/pause, and settings for quality and speed.
+  - In the player, the D-pad shows the controls, and Down selects the control bar: play/pause, full screen, and settings for quality and speed.
     Each Back steps out one level: menu, control bar, fullscreen, the details view, then the mini player.
   - While the mini player is open, the sidebar leads with **Now Playing** (back to full screen) and **Stop Video**.
     Play/Pause also brings it back to full screen (resuming it if paused), and the mini player says so.
   - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.
   - The key-hint box, which names keyboard and gamepad keys, is not shown.
   - Full screen is the player's own full-screen layout, not the browser's fullscreen. The browser's put the player above every dialog and toast, so an error while a video loaded showed only a spinner, and the remote couldn't reach the dialog.
+    Error dialogs show over it, so the player stays full screen through them. It used to leave full screen first, and the remote then had no way back into it.
 - **Logins from a phone** (sync opcode 207, the protocol of Android's `TvPluginCredentials`):
   - The phone asks for the server's plugins, and the server answers with the identity strings Android computes: `signed:` and the script's key, or `script:` and its SHA-256. The phone only offers plugins that match.
   - Nothing is saved until someone at the TV accepts. Decline comes first and has the focus, Back declines, and an unanswered prompt declines after 75 seconds, before the phone gives up at 90.
