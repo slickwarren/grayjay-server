@@ -1,0 +1,424 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 18:59:41 -0800
+Subject: [PATCH 13/14] Show tips for the TV remote when Grayjay starts on a TV
+
+Nothing on screen says how to get a mini player back to full screen,
+since the remote can't select the mini player, or that Grayjay on a
+phone can sync subscriptions with the server. On a TV, a dialog now
+says so each time the app starts:
+
+- Mini player: Back twice shrinks a video into it, Play/Pause or Now
+  Playing brings it back to full screen, and Stop Video, or Back on a
+  main page, stops it.
+- While a video plays: OK, Left/Right and the skip keys, Skip and
+  Resume at, the control bar and its gear, and Back.
+- The phone: pairing on the Sync page syncs subscriptions, playlists,
+  Watch Later and history, and the YouTube login comes from the phone.
+- Captions: Captions by Default and Caption Size, under Player.
+
+"Don't show these tips when Grayjay starts" turns it off on that TV
+(it is kept in the TV's localStorage, so each TV decides for itself).
+Unticked, the tips come back at every start. Settings has a TV Tips
+button that shows them again, with the box as it was left. The dialog
+opens on Got it; Left reaches Open Sync page and the checkbox, and OK
+ticks it. Browsers other than a TV's see neither the dialog nor the
+button.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Grayjay.Desktop.Web/src/index.tsx             |   7 +
+ .../OverlayTvTipsDialog/index.module.css      | 118 +++++++++++++
+ .../overlays/OverlayTvTipsDialog/index.tsx    | 165 ++++++++++++++++++
+ .../src/pages/Settings/index.tsx              |  15 ++
+ Grayjay.Desktop.Web/src/state/UIOverlay.tsx   |   8 +
+ 5 files changed, 313 insertions(+)
+ create mode 100644 Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.module.css
+ create mode 100644 Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.tsx
+
+diff --git a/Grayjay.Desktop.Web/src/index.tsx b/Grayjay.Desktop.Web/src/index.tsx
+index 5898e06..c92233e 100644
+--- a/Grayjay.Desktop.Web/src/index.tsx
++++ b/Grayjay.Desktop.Web/src/index.tsx
+@@ -29,6 +29,9 @@ import BuyPage from './pages/BuyPage';
+ import LoaderGameExamplePage from './pages/LoaderGameExamplePage';
+ import { FocusProvider } from './FocusProvider';
+ import { focusScope } from './focusScope';import ControllerOverlay from './components/ControllerOverlay';
++import { isTvRemote } from './tvKeys';
++import UIOverlay from './state/UIOverlay';
++import { tvTipsHidden } from './overlays/OverlayTvTipsDialog';
+  void focusScope;
+ 
+ const HomePage = lazy(() => import('./pages/Home'));
+@@ -86,6 +89,10 @@ const App: Component<RouteSectionProps> = (props) => {
+     if(root) {
+       root.ondragover = dragOver;
+     }
++
++    //On a TV, tips for the remote (the mini player above all) each time the app starts, until turned off.
++    if (isTvRemote && !tvTipsHidden())
++      UIOverlay.overlayTvTips();
+   });
+ 
+   onCleanup(()=> {
+diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.module.css b/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.module.css
+new file mode 100644
+index 0000000..5223006
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.module.css
+@@ -0,0 +1,118 @@
++/* Sized for reading from the couch: larger than the app's usual 16px, and all on one screen, since
++   a remote can't scroll plain text. */
++.root {
++    width: min(1120px, 88vw);
++    max-height: 86vh;
++    overflow-y: auto;
++    font-size: 18px;
++    line-height: 1.45;
++    color: #ddd;
++}
++
++.title {
++    margin: 0 0 20px 0;
++    font-size: 30px;
++    font-weight: 600;
++    color: #fff;
++}
++
++.sections {
++    display: grid;
++    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
++    gap: 16px;
++}
++
++.section {
++    padding: 18px 22px;
++    border-radius: 10px;
++    background: #1D1D1D;
++}
++
++.sectionTitle {
++    display: flex;
++    align-items: center;
++    gap: 10px;
++    margin-bottom: 8px;
++    font-size: 21px;
++    font-weight: 600;
++    color: #fff;
++}
++
++.sectionTitle img {
++    width: 28px;
++    height: 28px;
++}
++
++.section ul {
++    margin: 0;
++    padding-left: 22px;
++}
++
++.section li + li {
++    margin-top: 8px;
++}
++
++.section b {
++    color: #fff;
++    font-weight: 600;
++}
++
++.key {
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    min-width: 30px;
++    height: 26px;
++    padding: 0 8px;
++    margin: 0 2px;
++    box-sizing: border-box;
++    border-radius: 13px;
++    border: 1px solid #555;
++    background: #2E2E2E;
++    color: #fff;
++    font-size: 15px;
++    font-weight: 600;
++    vertical-align: middle;
++}
++
++.key svg {
++    width: 24px;
++    height: 14px;
++}
++
++.footer {
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 24px;
++    margin-top: 22px;
++}
++
++.dontShow {
++    display: flex;
++    align-items: center;
++    gap: 14px;
++    padding: 10px 14px;
++    margin-left: -14px;
++    border-radius: 8px;
++    color: #fff;
++    cursor: pointer;
++}
++
++.dontShow:focus-visible,
++.dontShow:hover {
++    outline: 2px solid #fff;
++    outline-offset: -2px;
++    background: #2E2E2E;
++}
++
++.hint {
++    font-size: 15px;
++    color: #8C8C8C;
++}
++
++.buttons {
++    display: flex;
++    gap: 12px;
++    flex-shrink: 0;
++}
+diff --git a/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.tsx b/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.tsx
+new file mode 100644
+index 0000000..59a65e8
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/overlays/OverlayTvTipsDialog/index.tsx
+@@ -0,0 +1,165 @@
++import { Component, JSX, createSignal } from 'solid-js';
++import { useNavigate } from '@solidjs/router';
++import OverlayCustomDialog from '../OverlayCustomDialog';
++import Button from '../../components/buttons/Button';
++import CheckboxFlex from '../../components/basics/inputs/CheckboxFlex';
++import UIOverlay from '../../state/UIOverlay';
++import { focusScope } from '../../focusScope'; void focusScope;
++import { focusable } from '../../focusable'; void focusable;
++import styles from './index.module.css';
++
++import iconMinimize from '../../assets/icons/icon_32_minimize.svg';
++import iconPlay from '../../assets/icons/icon_32_play.svg';
++import iconDevice from '../../assets/icons/ic_device.svg';
++import iconSettings from '../../assets/icons/icon_32_settings.svg';
++
++//Kept on each TV, so a second TV still shows the tips once.
++const HIDDEN_KEY = "tvTipsHidden";
++
++/** True once someone ticked "Don't show these tips when Grayjay starts" on this TV. */
++export function tvTipsHidden(): boolean {
++  try {
++    return localStorage.getItem(HIDDEN_KEY) === "1";
++  } catch {
++    return false;
++  }
++}
++
++function setTvTipsHidden(hidden: boolean) {
++  try {
++    if (hidden)
++      localStorage.setItem(HIDDEN_KEY, "1");
++    else
++      localStorage.removeItem(HIDDEN_KEY);
++  } catch (e) {
++    console.warn("Could not save the TV tips setting", e);
++  }
++}
++
++//Remote keys, drawn rather than named, so they look like the buttons on the remote. Each call makes new
++//nodes, since a DOM node can only be in one place.
++const GLYPHS = {
++  playPause: () => <svg viewBox="0 0 28 16" fill="currentColor">
++    <path d="M2 2v12l9-6z" />
++    <rect x="15" y="2" width="3.5" height="12" />
++    <rect x="21.5" y="2" width="3.5" height="12" />
++  </svg>,
++  rewind: () => <svg viewBox="0 0 28 16" fill="currentColor"><path d="M13 2v12L4 8zM24 2v12l-9-6z" /></svg>,
++  fastForward: () => <svg viewBox="0 0 28 16" fill="currentColor"><path d="M4 2v12l9-6zM15 2v12l9-6z" /></svg>,
++  left: () => <svg viewBox="0 0 28 16" fill="currentColor"><path d="M18 2v12L9 8z" /></svg>,
++  right: () => <svg viewBox="0 0 28 16" fill="currentColor"><path d="M10 2v12l9-6z" /></svg>,
++  down: () => <svg viewBox="0 0 28 16" fill="currentColor"><path d="M8 4h12l-6 9z" /></svg>
++};
++
++const Key: Component<{ glyph?: keyof typeof GLYPHS, text?: string, label?: string }> = (props) => (
++  <span class={styles.key} role="img" aria-label={props.label ?? props.text}>
++    {props.glyph ? GLYPHS[props.glyph]() : props.text}
++  </span>
++);
++
++const Section: Component<{ icon: string, title: string, children: JSX.Element }> = (props) => (
++  <div class={styles.section}>
++    <div class={styles.sectionTitle}>
++      <img src={props.icon} alt="" />
++      {props.title}
++    </div>
++    <ul>{props.children}</ul>
++  </div>
++);
++
++//What a TV remote can do here that isn't obvious: the mini player and getting back to full screen above all,
++//since the remote can't select the mini player itself.
++const OverlayTvTipsDialog: Component = () => {
++  let navigate: ((to: string) => void) | undefined;
++  try {
++    navigate = useNavigate();
++  } catch {
++    navigate = undefined;
++  }
++
++  const [hidden$, setHidden] = createSignal(tvTipsHidden());
++  let gotItRef: HTMLDivElement | undefined;
++
++  //Saved at once, so leaving with Back keeps the choice too.
++  function setHiddenAndSave(hidden: boolean) {
++    setHidden(hidden);
++    setTvTipsHidden(hidden);
++  }
++
++  function close() {
++    UIOverlay.dismiss();
++    return true;
++  }
++
++  function openSync() {
++    UIOverlay.dismiss();
++    if (navigate)
++      navigate("/web/sync");
++    else
++      window.location.assign("/web/sync");
++  }
++
++  return (
++    <OverlayCustomDialog hideHeader={true} onRootClick={() => close()}>
++      <div class={styles.root} onClick={(ev) => ev.stopPropagation()} use:focusScope={{
++        initialMode: 'trap',
++        defaultFocus: () => gotItRef?.firstElementChild as HTMLElement | undefined
++      }}>
++        <h2 class={styles.title}>Watching on your TV</h2>
++        <div class={styles.sections}>
++          <Section icon={iconMinimize} title="Mini player">
++            <li><Key text="Back" /> leaves full screen, and <Key text="Back" /> again shrinks the video to a mini player in the corner. It keeps playing while you browse.</li>
++            <li><b>Back to full screen:</b> press <Key glyph="playPause" label="Play/Pause" />, or choose <b>Now Playing</b> at the top of the menu on the left. A paused video starts playing again.</li>
++            <li><b>Stop it:</b> choose <b>Stop Video</b>, just below Now Playing. <Key text="Back" /> on a main page, such as Home, stops it too.</li>
++          </Section>
++          <Section icon={iconPlay} title="While a video plays">
++            <li><Key text="OK" /> pauses and plays. <Key glyph="left" label="Left" /><Key glyph="right" label="Right" /> skip 5 seconds, and <Key glyph="rewind" label="Rewind" /><Key glyph="fastForward" label="Fast-forward" /> 10 seconds.</li>
++            <li>When <b>Skip</b> or <b>Resume at</b> shows on the video, <Key text="OK" /> presses it. After <Key text="Back" />, OK plays and pauses again.</li>
++            <li><Key glyph="down" label="Down" /> selects the controls: play/pause, the gear for quality, captions and speed, and full screen.</li>
++            <li><Key text="Back" /> steps out one level at a time.</li>
++          </Section>
++          <Section icon={iconDevice} title="Your phone">
++            <li><b>Sync:</b> pair Grayjay on your Android phone once, on the <b>Sync</b> page. Subscriptions, playlists, Watch Later and history then sync between the two whenever the phone is on your home network with Grayjay open.</li>
++            <li><b>YouTube login:</b> log in on the phone, then send it here: <b>Sources</b>, choose YouTube, then <b>Log in from your phone</b>.</li>
++          </Section>
++          <Section icon={iconSettings} title="Captions">
++            <li>For captions on every video, turn on <b>Captions by Default</b> under <b>Settings</b>, then <b>Player</b>.</li>
++            <li><b>Caption Size</b>, just below it, makes them larger.</li>
++          </Section>
++        </div>
++        <div class={styles.footer}>
++          <div class={styles.dontShow} onClick={() => setHiddenAndSave(!hidden$())} use:focusable={{
++            onPress: () => setHiddenAndSave(!hidden$()),
++            onBack: close
++          }}>
++            <CheckboxFlex value={hidden$()} onChecked={setHiddenAndSave} />
++            <div>
++              <div>Don't show these tips when Grayjay starts</div>
++              <div class={styles.hint}>Settings › TV Tips shows them again.</div>
++            </div>
++          </div>
++          <div class={styles.buttons}>
++            <Button text='Open Sync page' onClick={(ev) => {
++              openSync();
++              ev.stopPropagation();
++            }} focusableOpts={{
++              onPress: openSync,
++              onBack: close
++            }}></Button>
++            <div ref={gotItRef}>
++              <Button text='Got it' color="#019BE7" focusColor="#fff" textColor="#fff" focusTextColor="#141414" onClick={(ev) => {
++                close();
++                ev.stopPropagation();
++              }} focusableOpts={{
++                onPress: close,
++                onBack: close
++              }}></Button>
++            </div>
++          </div>
++        </div>
++      </div>
++    </OverlayCustomDialog>
++  );
++};
++
++export default OverlayTvTipsDialog;
+diff --git a/Grayjay.Desktop.Web/src/pages/Settings/index.tsx b/Grayjay.Desktop.Web/src/pages/Settings/index.tsx
+index 4b2279d..22b971b 100644
+--- a/Grayjay.Desktop.Web/src/pages/Settings/index.tsx
++++ b/Grayjay.Desktop.Web/src/pages/Settings/index.tsx
+@@ -18,6 +18,7 @@ import { focusable } from '../../focusable'; void focusable;
+ import { createResourceDefault } from '../../utility';
+ import { ISettingsFieldGroup } from '../../backend/models/settings/fields/SettingsFieldGroup';
+ import Toggle from '../../components/basics/inputs/Toggle';
++import { isTvRemote } from '../../tvKeys';
+ 
+ 
+ export interface SettingsPageProps {
+@@ -61,6 +62,12 @@ const SettingsPage: Component<SettingsPageProps> = (props) => {
+     return true;
+   };
+ 
++  const openTvTips = () => {
++    onClosing();
++    UIOverlay.dismiss();
++    UIOverlay.overlayTvTips();
++  };
++
+     let [showAdvanced$, setAdvanced] = createSignal(false);
+     let hasAdvanced$ = createMemo(()=>{
+         const fields = settings$()?.fields;
+@@ -144,6 +151,14 @@ const SettingsPage: Component<SettingsPageProps> = (props) => {
+                     </div>
+                   </div>
+               </Show>
++              <Show when={isTvRemote}>
++                <div style="margin-top: 10px;">
++                  <Button onClick={openTvTips} style={{width: '100%'}} text='TV Tips' icon='' focusableOpts={{
++                    onPress: openTvTips,
++                    onBack: globalBack
++                  }}></Button>
++                </div>
++              </Show>
+               <div style="margin-top: 10px;">
+                 <Button onClick={()=>{UIOverlay.dismiss(); UIOverlay.overlayImportSelect()}} style={{width: '100%'}} text='Import' icon='' focusableOpts={{
+                   onPress: () => { UIOverlay.dismiss(); UIOverlay.overlayImportSelect() },
+diff --git a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
+index 79df16d..86c93b3 100644
+--- a/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
++++ b/Grayjay.Desktop.Web/src/state/UIOverlay.tsx
+@@ -29,6 +29,7 @@ import iconWarning from "../assets/icons/icon_warning.svg"
+ import OverlaySourceInstall from "../overlays/OverlaySourceInstall";
+ import OverlaySyncNewDeviceDialog from "../overlays/OverlaySyncNewDeviceDialog";
+ import OverlayPhoneLoginDialog from "../overlays/OverlayPhoneLoginDialog";
++import OverlayTvTipsDialog from "../overlays/OverlayTvTipsDialog";
+ import { SyncDevice } from "../backend/models/sync/SyncDevice";
+ import OverlaySelectOnlineSyncDeviceDialog from "../overlays/OverlaySelectOnlineSyncDevice";
+ import OverlayDownloadMultipleDialog from "../overlays/OverlayDownloadMultipleDialog";
+@@ -209,6 +210,13 @@ export interface UIOverlay {
+           )
+         });
+       },
++      overlayTvTips() {
++        this.overlay({
++          custom: () => (
++            <OverlayTvTipsDialog />
++          )
++        });
++      },
+       overlayShare(str?: string) {
+         if (!str) {
+           return;

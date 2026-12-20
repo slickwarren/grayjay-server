@@ -232,6 +232,7 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0010](patches/0010-Add-a-Caption-Size-setting.patch) | A **Caption Size** player setting makes captions up to three times larger, for reading from across the room |
 | [0011](patches/0011-Keep-a-TV-in-full-screen-through-error-dialogs.patch) | On a TV, error dialogs no longer take the player out of full screen, and the remote can select the fullscreen button |
 | [0012](patches/0012-Let-a-TV-remote-press-the-Skip-and-Resume-buttons.patch) | On a TV, the remote can press the **Skip** and **Resume at** buttons shown on the video |
+| [0013](patches/0013-Show-tips-for-the-TV-remote-when-Grayjay-starts-on-a.patch) | On a TV, tips for the remote (the mini player, the keys during a video, syncing with a phone, captions) show when the app starts, until turned off |
 
 In detail:
 
@@ -271,6 +272,8 @@ In detail:
   - The key-hint box, which names keyboard and gamepad keys, is not shown.
   - Full screen is the player's own full-screen layout, not the browser's fullscreen. The browser's put the player above every dialog and toast, so an error while a video loaded showed only a spinner, and the remote couldn't reach the dialog.
     Error dialogs show over it, so the player stays full screen through them. It used to leave full screen first, and the remote then had no way back into it.
+- **Tips on the TV.** Each time the app starts on a TV, a dialog sums up what the remote does that isn't obvious: getting the mini player back to full screen, the keys during a video, syncing subscriptions, playlists, Watch Later and history with a phone, and the caption settings.
+  Ticking **Don't show these tips when Grayjay starts** turns it off for that TV (the choice stays in the TV's browser storage). **Settings**, then **TV Tips**, shows the tips again.
 - **Logins from a phone** (sync opcode 207, the protocol of Android's `TvPluginCredentials`):
   - The phone asks for the server's plugins, and the server answers with the identity strings Android computes: `signed:` and the script's key, or `script:` and its SHA-256. The phone only offers plugins that match.
   - Nothing is saved until someone at the TV accepts. Decline comes first and has the focus, Back declines, and an unanswered prompt declines after 75 seconds, before the phone gives up at 90.
