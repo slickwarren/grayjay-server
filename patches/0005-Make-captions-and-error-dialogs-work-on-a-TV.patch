@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
-Date: Tue, 08 Dec 2026 21:36:56 -0800
-Subject: [PATCH 5/5] Make captions and error dialogs work on a TV
+Date: Tue, 8 Dec 2026 21:48:26 -0800
+Subject: [PATCH 5/8] Make captions and error dialogs work on a TV
 
 Turning captions on failed on the TV and left a reload prompt that No, Yes
 and Back could not get rid of.
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 80 insertions(+), 12 deletions(-)
 
 diff --git a/Grayjay.ClientServer/Controllers/DetailsController.cs b/Grayjay.ClientServer/Controllers/DetailsController.cs
-index 4ae8d726c164fae7a7b03341321dba6bf9b47eeb..422b44628357a1eb42dae231b96078e9bae86eb6 100644
+index 4ae8d72..422b446 100644
 --- a/Grayjay.ClientServer/Controllers/DetailsController.cs
 +++ b/Grayjay.ClientServer/Controllers/DetailsController.cs
 @@ -1219,7 +1219,7 @@ namespace Grayjay.ClientServer.Controllers
@@ -81,7 +81,7 @@ index 4ae8d726c164fae7a7b03341321dba6bf9b47eeb..422b44628357a1eb42dae231b96078e9
  
          internal static string BuildSubtitleUrl(WindowState state, int subtitleIndex, bool subtitleIsLocal, ProxySettings? proxySettings, string? modifierId = null)
 diff --git a/Grayjay.ClientServer/GrayjayServer.cs b/Grayjay.ClientServer/GrayjayServer.cs
-index 72b64690bb2d8e42975793bc65577bef29d4be00..c450ed39044fb99285f13ac930aef5f617079691 100644
+index 72b6469..c450ed3 100644
 --- a/Grayjay.ClientServer/GrayjayServer.cs
 +++ b/Grayjay.ClientServer/GrayjayServer.cs
 @@ -33,6 +33,19 @@ namespace Grayjay.ClientServer
@@ -120,7 +120,7 @@ index 72b64690bb2d8e42975793bc65577bef29d4be00..c450ed39044fb99285f13ac930aef5f6
              {
                  ServerModeAuth.LoadOrCreateToken(Directories.Base);
 diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
-index b0979a861b87b3927099dc054f7b05b3602a163d..b4a4bd880d3e0b63a1ac7a4a2d189915c0855f4e 100644
+index 761764c..72f9551 100644
 --- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
 +++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
 @@ -120,6 +120,8 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
@@ -164,7 +164,7 @@ index b0979a861b87b3927099dc054f7b05b3602a163d..b4a4bd880d3e0b63a1ac7a4a2d189915
          } else {
              if (errorCounter < 2) {
 diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
-index fd6d8290ddadb84391f8e4086de0a52b1a0cc465..64980234b90376249a5e49c1982c4f0e43a6a10c 100644
+index fd6d829..6498023 100644
 --- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
 +++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
 @@ -22,6 +22,15 @@
@@ -184,7 +184,7 @@ index fd6d8290ddadb84391f8e4086de0a52b1a0cc465..64980234b90376249a5e49c1982c4f0e
      position: absolute;
      top: 0;
 diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
-index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745afd1086794 100644
+index 862bc1c..6b8ad37 100644
 --- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 +++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 @@ -55,6 +55,7 @@ type DashErrorPayload = {
@@ -212,7 +212,7 @@ index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745af
          const currentlyFs = isContainerFullscreen();
          if (shouldBeFs === currentlyFs) return;
  
-@@ -1254,10 +1265,21 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+@@ -1254,6 +1265,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
                      return drmErrorCodes().includes(code) ? "drm" : "generic";
                  };
  
@@ -220,7 +220,10 @@ index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745af
                  dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (data) => {
                      console.error("DashJS ERROR", data);
                      const dashError = data.error as DashErrorPayload | undefined;
-                     const code = dashError?.code;
+@@ -1262,6 +1274,16 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                         if (dashPlayer !== trackSelectionPlayer || isCasting()) return;
+                         return handlePlaybackError(`DashJS Error: ${stringifyDashError(data.error)}`, true, "dash-decode");
+                     }
 +                    // A caption file that fails to download leaves the video playable. dash.js keeps retrying it and
 +                    // reports each retry, so keep playing and say so once, instead of stopping for every retry.
 +                    if (dashError?.data?.request?.mediaType === "text") {
@@ -234,7 +237,7 @@ index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745af
                      const responseCode = dashError?.data?.responseCode;
                      const statusSuffix = responseCode !== undefined ? ` (license server status ${responseCode})` : "";
                      // A 409 means the license URL is from before a reload of this video, so reloading fetches a current one.
-@@ -1590,7 +1612,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+@@ -1594,7 +1616,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
  
      onMount(() => {
          document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -244,7 +247,7 @@ index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745af
          showControls();
  
          props.eventRestart?.register(async () => {
-@@ -1907,7 +1930,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+@@ -1911,7 +1934,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
          <div ref={setContainerRef} 
              classList={{
                  [styles.container]: !isFullscreen(),
@@ -254,6 +257,3 @@ index 30ecef6d827dabe9ae9530d02904f99493e1cb8d..e75f9e225371039403b3c1d25e0745af
              }} 
              style={{ 
                  ... props.style,
--- 
-2.43.0
-

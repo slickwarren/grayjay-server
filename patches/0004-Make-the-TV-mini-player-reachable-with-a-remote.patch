@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 19:23:47 -0800
-Subject: [PATCH 4/4] Make the TV mini player reachable with a remote
+Subject: [PATCH 4/8] Make the TV mini player reachable with a remote
 
 On a TV the D-pad could not select the mini player, so nothing led back
 to full screen, and while it was open Back closed the video from any
@@ -117,7 +117,7 @@ index 98a1826..4506c4a 100644
      position: absolute;
      top: 20px;
 diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
-index be42cd7..b0979a8 100644
+index 5810655..761764c 100644
 --- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
 +++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
 @@ -86,6 +86,7 @@ import history from '../../../assets/icons/icon_nav_history.svg';

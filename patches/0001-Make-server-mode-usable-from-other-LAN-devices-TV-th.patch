@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 12:56:37 -0800
-Subject: [PATCH 1/4] Make --server mode usable from other LAN devices (TV thin
+Subject: [PATCH 1/8] Make --server mode usable from other LAN devices (TV thin
  client)
 
 Server mode previously refused to start without --ignore-security, which
@@ -383,7 +383,7 @@ index 91d17bd..f39933c 100644
                  string token = context.Request.Headers["_token"];
                  if(token == null || !_server.HasToken(token))
 diff --git a/Grayjay.Desktop.CEF/Program.cs b/Grayjay.Desktop.CEF/Program.cs
-index 78ab090..7104867 100644
+index 73c10e2..a0b9ee1 100644
 --- a/Grayjay.Desktop.CEF/Program.cs
 +++ b/Grayjay.Desktop.CEF/Program.cs
 @@ -448,6 +448,11 @@ namespace Grayjay.Desktop
@@ -409,7 +409,7 @@ index 78ab090..7104867 100644
                  StateWindow.WaitForReady(() =>
                  {
 diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
-index 119ec04..a0aa502 100644
+index 5649c3e..8add1f2 100644
 --- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 +++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 @@ -1008,7 +1008,9 @@ const VideoPlayerView: Component<VideoProps> = (props) => {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 16:12:54 -0800
-Subject: [PATCH 3/4] Let a TV remote drive the player controls and submit
+Subject: [PATCH 3/8] Let a TV remote drive the player controls and submit
  searches
 
 The on-screen keyboard's Done key (keyCode 65376) now submits text fields
@@ -83,7 +83,7 @@ index 02531bc..0f6f817 100644
              </div>
              {props.children}
 diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
-index a0aa502..30ecef6 100644
+index 8add1f2..862bc1c 100644
 --- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 +++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
 @@ -21,7 +21,8 @@ import StateWebsocket from '../../../state/StateWebsocket';
@@ -125,7 +125,7 @@ index a0aa502..30ecef6 100644
      };
  
      const hideControls = () => {
-@@ -1726,10 +1740,83 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+@@ -1730,10 +1744,83 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
          }
      };
  
