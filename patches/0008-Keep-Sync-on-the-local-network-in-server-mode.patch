@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 22:03:24 -0800
-Subject: [PATCH 8/8] Keep Sync on the local network in server mode
+Subject: [PATCH 08/10] Keep Sync on the local network in server mode
 
 A server should not depend on FUTO's relay, or tell it which devices it talks
 to. In server mode, Sync now starts with every relay flag off, whatever the

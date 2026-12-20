@@ -228,6 +228,8 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0006](patches/0006-Receive-plugin-logins-from-a-phone-over-Sync.patch) | The server takes plugin logins sent from Grayjay for Android over Sync, after a prompt on the TV |
 | [0007](patches/0007-Point-the-server-mode-login-UI-to-the-phone.patch) | Login buttons in server mode explain how to log in from the phone, instead of doing nothing |
 | [0008](patches/0008-Keep-Sync-on-the-local-network-in-server-mode.patch) | Sync in server mode stays on the local network (no FUTO relay), with a pairing code Android's TV list accepts |
+| [0009](patches/0009-Add-a-Captions-by-Default-setting.patch) | A **Captions by Default** player setting turns captions on for every video that has them in your language |
+| [0010](patches/0010-Add-a-Caption-Size-setting.patch) | A **Caption Size** player setting makes captions up to three times larger, for reading from across the room |
 
 In detail:
 
@@ -244,6 +246,12 @@ In detail:
   A caption file that still fails to download shows a notice, and the video keeps playing.
 - **One reload prompt at a time.** dash.js retries a failed file and reports every retry, and each report queued another "reload?" prompt, so every answer only brought up the next one.
   Now one prompt is open at a time, and none comes back after a No for the same video.
+- **Captions by default.** **Settings**, then **Player**, has a **Captions by Default** toggle, off unless you turn it on. It is a server setting, so it applies to every device that uses the server.
+  When it is on, every video starts with the captions the CC button would pick: the caption language you picked last, else the device's language, else English, with a regular track before an auto-generated one.
+  A video whose only captions are in other languages starts without them. CC still turns captions off for the video you are watching.
+- **Caption size.** Captions are 24px, about 2% of a TV screen's height. **Caption Size**, next to Captions by Default, scales them from 100% (the usual size) to 300%.
+  They stay within a twelfth of the player's height, and never below the usual size, so the mini player keeps normal captions.
+  A change applies to the video that is playing as soon as the settings are saved.
 - **DASH on TVs.** The player only hands a DASH manifest to the native `<video>` when `canPlayType` answers "probably".
   Tizen answers "maybe" and then can't play it, so it gets dash.js.
 - **TV remote keys** (on Tizen only, in `src/tvKeys.ts`):

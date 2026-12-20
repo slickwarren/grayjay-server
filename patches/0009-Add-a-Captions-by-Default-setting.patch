@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:47:04 -0800
+Subject: [PATCH 09/10] Add a Captions by Default setting
+
+Captions start off for every video, so someone who always wants them
+has to press CC on each one, which on a TV means several remote presses
+per video.
+
+Player settings get a Captions by Default toggle, off by default. When
+it is on, a video that opens without captions selected gets the track
+the CC button would pick: the caption language picked last, else the
+device's language, else English, preferring a regular track over an
+auto-generated one. Unlike the CC button it never falls back to the
+first track, so a video whose only captions are in another language
+stays without them, and it does not change the remembered caption
+language. The setting is read alongside the source, so it adds no wait
+before playback. CC still turns them off for the video at hand.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Settings/GrayjaySettings.cs               |  3 ++
+ .../contentDetails/VideoDetailView/index.tsx  | 29 +++++++++++++++----
+ Grayjay.Desktop.Web/src/utility.ts            |  5 ++++
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/Grayjay.ClientServer/Settings/GrayjaySettings.cs b/Grayjay.ClientServer/Settings/GrayjaySettings.cs
+index 85de3a0..8306cd8 100644
+--- a/Grayjay.ClientServer/Settings/GrayjaySettings.cs
++++ b/Grayjay.ClientServer/Settings/GrayjaySettings.cs
+@@ -186,6 +186,9 @@ namespace Grayjay.ClientServer.Settings
+                 return (int)(height * (16 / (double)9)) * height;
+             }
+ 
++            [SettingsField("Captions by Default", SettingsField.TOGGLE, "Turn captions on when a video starts, if it has them in your caption language: the last one you picked, else the device's language, else English", 3)]
++            public bool CaptionsByDefault { get; set; } = false;
++
+ 
+             /*
+             [SettingsField("Preferred Preview Quality", SettingsField.DROPDOWN, "Default qaulity while previewing a video in a feed", 4)]
+diff --git a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+index 72f9551..1124903 100644
+--- a/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/contentDetails/VideoDetailView/index.tsx
+@@ -25,7 +25,7 @@ import PillButton from "../../buttons/PillButton";
+ import IconButton from "../../buttons/IconButton";
+ import CustomButton from "../../buttons/CustomButton";
+ import CommentView from "../../CommentView";
+-import { createResourceDefault, getBestThumbnail, preventDragDrop, proxyImage, sanitzeHtml, toHumanNowDiffString, toHumanNowDiffStringMinDay, toHumanNumber, formatAudioSourceName, getDefaultPlaybackSpeed, formatDuration, getPrimaryAudioLanguage, getPreferOriginalAudio } from "../../../utility";
++import { createResourceDefault, getBestThumbnail, preventDragDrop, proxyImage, sanitzeHtml, toHumanNowDiffString, toHumanNowDiffStringMinDay, toHumanNumber, formatAudioSourceName, getDefaultPlaybackSpeed, formatDuration, getPrimaryAudioLanguage, getPreferOriginalAudio, getCaptionsByDefault } from "../../../utility";
+ import { DetailsBackend } from "../../../backend/DetailsBackend";
+ import { IPlatformVideoDetails } from "../../../backend/models/contentDetails/IPlatformVideoDetails";
+ import { useNavigate, useSearchParams } from "@solidjs/router";
+@@ -347,7 +347,8 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+             localStorage.setItem(SUBTITLE_LANGUAGE_KEY, language);
+         } catch { }
+     };
+-    const selectBestSubtitleIndex = (sources: any[], preferredLanguage?: string): number => {
++    // With orFirst false, -1 when no source is in one of those languages, instead of the first source.
++    const selectBestSubtitleIndex = (sources: any[], preferredLanguage?: string, orFirst: boolean = true): number => {
+         const normalize = (tag: string) => tag.trim().replace(/_/g, "-").toLowerCase();
+         const primary = (tag: string) => tag.split("-")[0];
+         const hasRegion = (tag: string) => tag.split("-").slice(1).some(x => /^([a-z]{2}|\d{3})$/.test(x));
+@@ -378,7 +379,7 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+             if (index >= 0)
+                 return index;
+         }
+-        return sources.length > 0 ? 0 : -1;
++        return orFirst && sources.length > 0 ? 0 : -1;
+     };
+ 
+     const subtitleSources$ = createMemo(() => {
+@@ -622,6 +623,11 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+         let tryFetchSourceAuto = async ()=>{
+             await UIOverlay.catchDialogExceptions(async ()=>{
+                     if (isStale()) return;
++                    // Read alongside the source, so the setting adds no wait before playback.
++                    const captionsByDefault = getCaptionsByDefault().catch((e) => {
++                        console.warn("Failed to read Captions by Default", e);
++                        return false;
++                    });
+                     let sourceAuto;
+                     try {
+                         sourceAuto = await DetailsBackend.sourceAuto(videoObj.url);
+@@ -631,14 +637,27 @@ const VideoDetailView: Component<VideoDetailsProps> = (props) => {
+                     }
+                     if (isStale()) return;
+                     console.info("source auto", sourceAuto);
++                    let subtitle = sourceAuto.subtitleIndex;
++                    let subtitleIsLocal = sourceAuto.subtitleIsLocal;
++                    // Captions by Default picks the track the CC button would, but only in a language the viewer
++                    // reads, and leaves the remembered caption language alone (a video's only track could be any language).
++                    const subtitleSources = (videoObj.subtitles ?? []) as any[];
++                    if ((subtitle ?? -1) < 0 && subtitleSources.length > 0 && await captionsByDefault) {
++                        const index = selectBestSubtitleIndex(subtitleSources, getPreferredSubtitleLanguage(), false);
++                        if (index >= 0) {
++                            subtitle = index;
++                            subtitleIsLocal = false;
++                        }
++                    }
++                    if (isStale()) return;
+                     setVideoSource({
+                         url: videoObj?.url,
+                         video: sourceAuto.videoIndex,
+                         audio: sourceAuto.audioIndex,
+-                        subtitle: sourceAuto.subtitleIndex,
++                        subtitle: subtitle,
+                         videoIsLocal: sourceAuto.videoIsLocal,
+                         audioIsLocal: sourceAuto.audioIsLocal,
+-                        subtitleIsLocal: sourceAuto.subtitleIsLocal,
++                        subtitleIsLocal: subtitleIsLocal,
+                         thumbnailUrl: getBestThumbnail(videoObj?.thumbnails)?.url,
+                         isLive: videoObj.isLive,
+                         time: video ? untrack(video.startTime) : undefined
+diff --git a/Grayjay.Desktop.Web/src/utility.ts b/Grayjay.Desktop.Web/src/utility.ts
+index cab8e93..6529917 100644
+--- a/Grayjay.Desktop.Web/src/utility.ts
++++ b/Grayjay.Desktop.Web/src/utility.ts
+@@ -621,3 +621,8 @@ export async function getPreferOriginalAudio(): Promise<boolean> {
+     const value = (await SettingsBackend.settings())?.object?.playback?.preferOriginalAudio;
+     return value !== false;
+ }
++
++export async function getCaptionsByDefault(): Promise<boolean> {
++    const value = (await SettingsBackend.settings())?.object?.playback?.captionsByDefault;
++    return value === true;
++}

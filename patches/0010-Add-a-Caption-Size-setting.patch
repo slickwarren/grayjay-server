@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:53:00 -0800
+Subject: [PATCH 10/10] Add a Caption Size setting
+
+Captions are always 24px. On a TV that is about 2% of the screen's
+height, too small to read from across a room.
+
+Player settings get a Caption Size dropdown, from 100% (the usual size,
+the default) to 300%. It scales the captions of every player path
+(dash.js, UMP, side-loaded tracks), which all draw into the same
+container. Larger captions stay within a twelfth of the player's height,
+and never below the usual 24px, so a small player such as the mini
+player keeps normal captions. The player reads the setting when it
+mounts and again whenever settings are saved, so a change shows on the
+video that is playing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Settings/GrayjaySettings.cs               |  5 +++
+ .../src/backend/SettingsBackend.ts            |  7 +++-
+ .../player/VideoPlayerView/index.tsx          | 34 +++++++++++++++++--
+ Grayjay.Desktop.Web/src/utility.ts            |  8 +++++
+ 4 files changed, 51 insertions(+), 3 deletions(-)
+
+diff --git a/Grayjay.ClientServer/Settings/GrayjaySettings.cs b/Grayjay.ClientServer/Settings/GrayjaySettings.cs
+index 8306cd8..a58a6e0 100644
+--- a/Grayjay.ClientServer/Settings/GrayjaySettings.cs
++++ b/Grayjay.ClientServer/Settings/GrayjaySettings.cs
+@@ -189,6 +189,11 @@ namespace Grayjay.ClientServer.Settings
+             [SettingsField("Captions by Default", SettingsField.TOGGLE, "Turn captions on when a video starts, if it has them in your caption language: the last one you picked, else the device's language, else English", 3)]
+             public bool CaptionsByDefault { get; set; } = false;
+ 
++            [SettingsField("Caption Size", SettingsField.DROPDOWN, "Larger captions, for reading from across the room. They stay within a twelfth of the player's height, so a small player keeps normal captions", 4)]
++            // Same order as CAPTION_SCALES in the web UI's utility.ts.
++            [SettingsDropdownOptions("100%", "125%", "150%", "200%", "250%", "300%")]
++            public int CaptionSize { get; set; } = 0;
++
+ 
+             /*
+             [SettingsField("Preferred Preview Quality", SettingsField.DROPDOWN, "Default qaulity while previewing a video in a feed", 4)]
+diff --git a/Grayjay.Desktop.Web/src/backend/SettingsBackend.ts b/Grayjay.Desktop.Web/src/backend/SettingsBackend.ts
+index 6937167..ed5d380 100644
+--- a/Grayjay.Desktop.Web/src/backend/SettingsBackend.ts
++++ b/Grayjay.Desktop.Web/src/backend/SettingsBackend.ts
+@@ -20,8 +20,13 @@ export abstract class SettingsBackend {
+         };
+         return settings;
+     }
++    /** A window event after settings are saved, for open views that apply a setting right away. */
++    static readonly SAVED_EVENT = "grayjay-settings-saved";
++
+     static async settingsSave(obj: any): Promise<boolean> {
+-        return await Backend.POST("/settings/SettingsSave", JSON.stringify(obj), "application/json");
++        const result = await Backend.POST("/settings/SettingsSave", JSON.stringify(obj), "application/json");
++        window.dispatchEvent(new Event(SettingsBackend.SAVED_EVENT));
++        return result;
+     }
+ 
+     static async dismissSubscriptionGroups() {
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index 6b8ad37..bfb9037 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -15,7 +15,7 @@ import { DashAudioTrack, DashTrackSelection, DashVideoRepresentation, describeAu
+ import { ChapterType, IChapter } from '../../../backend/models/contentDetails/IChapter';
+ import { IPlatformVideoDetails } from '../../../backend/models/contentDetails/IPlatformVideoDetails';
+ import CircleLoader from '../../basics/loaders/CircleLoader';
+-import { formatDuration, getDefaultPlaybackSpeed, uuidv4 } from '../../../utility';
++import { formatDuration, getCaptionScale, getDefaultPlaybackSpeed, uuidv4 } from '../../../utility';
+ import { LoaderGame, LoaderGameHandle } from '../../LoaderGame';
+ import StateWebsocket from '../../../state/StateWebsocket';
+ import Globals from '../../../globals';
+@@ -687,6 +687,36 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+         return decoded.split("\n").map(x => x.replace(/[\u200B\s]+/g, " ").trim()).filter(x => x.length > 0).join("\n");
+     };
+ 
++    // Caption Size scales the stylesheet's 24px captions, but no further than a twelfth of the player's height (and never
++    // below 24px), so larger captions still fit a small player such as the mini player. Re-read when settings are saved,
++    // so a change shows on the video that is playing.
++    const CAPTION_BASE_SIZE_PX = 24;
++    const [captionScale$, setCaptionScale] = createSignal(1);
++    const [captionsHeight$, setCaptionsHeight] = createSignal(0);
++    const captionFontSize$ = createMemo(() => {
++        const scale = captionScale$();
++        if (scale === 1)
++            return undefined;
++        const maxSize = Math.max(CAPTION_BASE_SIZE_PX, captionsHeight$() / 12);
++        return `${Math.round(Math.min(CAPTION_BASE_SIZE_PX * scale, maxSize))}px`;
++    });
++    onMount(() => {
++        const readCaptionScale = () => getCaptionScale()
++            .then(setCaptionScale)
++            .catch((e) => console.warn("Failed to read Caption Size", e));
++        readCaptionScale();
++        window.addEventListener(SettingsBackend.SAVED_EVENT, readCaptionScale);
++        const resizeObserver = typeof ResizeObserver !== "undefined" && videoCaptionsRef
++            ? new ResizeObserver(() => setCaptionsHeight(videoCaptionsRef?.clientHeight ?? 0))
++            : undefined;
++        if (resizeObserver && videoCaptionsRef)
++            resizeObserver.observe(videoCaptionsRef);
++        onCleanup(() => {
++            window.removeEventListener(SettingsBackend.SAVED_EVENT, readCaptionScale);
++            resizeObserver?.disconnect();
++        });
++    });
++
+     const umpLiveWindow = (): { start: number, end: number } | undefined => {
+         if (!umpPlayer?.isLive || !videoElement)
+             return undefined;
+@@ -2038,7 +2068,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                 </PlayerControlsView>
+             </div>
+ 
+-            <div ref={videoCaptionsRef} class={styles.captionsContainer} style={{"bottom": controlsVisible$() ? "100px" : "18px"}}></div>
++            <div ref={videoCaptionsRef} class={styles.captionsContainer} style={{"bottom": controlsVisible$() ? "100px" : "18px", "font-size": captionFontSize$()}}></div>
+ 
+             <Show when={isLoading() && !isCasting()}>
+                 <div class={styles.loader}>
+diff --git a/Grayjay.Desktop.Web/src/utility.ts b/Grayjay.Desktop.Web/src/utility.ts
+index 6529917..7176550 100644
+--- a/Grayjay.Desktop.Web/src/utility.ts
++++ b/Grayjay.Desktop.Web/src/utility.ts
+@@ -626,3 +626,11 @@ export async function getCaptionsByDefault(): Promise<boolean> {
+     const value = (await SettingsBackend.settings())?.object?.playback?.captionsByDefault;
+     return value === true;
+ }
++
++// Same index order as PlaybackSettings.CaptionSize on the backend.
++const CAPTION_SCALES = [1, 1.25, 1.5, 2, 2.5, 3];
++
++export async function getCaptionScale(): Promise<number> {
++    const value = (await SettingsBackend.settings())?.object?.playback?.captionSize;
++    return (typeof value === "number") ? (CAPTION_SCALES[value] ?? 1) : 1;
++}

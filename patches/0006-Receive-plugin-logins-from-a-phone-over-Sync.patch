@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 22:03:24 -0800
-Subject: [PATCH 6/8] Receive plugin logins from a phone over Sync
+Subject: [PATCH 06/10] Receive plugin logins from a phone over Sync
 
 Grayjay Android 402 and later can send a plugin's saved login to a paired TV
 over Sync ("Send credentials", sync opcode 207). The desktop build already
