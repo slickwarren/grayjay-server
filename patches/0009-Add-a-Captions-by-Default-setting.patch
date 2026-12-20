@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 17:47:04 -0800
-Subject: [PATCH 09/11] Add a Captions by Default setting
+Subject: [PATCH 09/14] Add a Captions by Default setting
 
 Captions start off for every video, so someone who always wants them
 has to press CC on each one, which on a TV means several remote presses

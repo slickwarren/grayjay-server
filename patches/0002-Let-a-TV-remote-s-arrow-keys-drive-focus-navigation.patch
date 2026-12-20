@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 14:31:10 -0800
-Subject: [PATCH 02/11] Let a TV remote's arrow keys drive focus navigation
+Subject: [PATCH 02/14] Let a TV remote's arrow keys drive focus navigation
 
 Upstream keeps plain arrow-key navigation commented out: on a keyboard,
 only W/A/S/D, Tab and a gamepad move focus, so a Tizen remote's D-pad

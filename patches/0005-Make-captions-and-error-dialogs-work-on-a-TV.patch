@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 21:48:26 -0800
-Subject: [PATCH 05/11] Make captions and error dialogs work on a TV
+Subject: [PATCH 05/14] Make captions and error dialogs work on a TV
 
 Turning captions on failed on the TV and left a reload prompt that No, Yes
 and Back could not get rid of.

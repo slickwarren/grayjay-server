@@ -231,6 +231,7 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0009](patches/0009-Add-a-Captions-by-Default-setting.patch) | A **Captions by Default** player setting turns captions on for every video that has them in your language |
 | [0010](patches/0010-Add-a-Caption-Size-setting.patch) | A **Caption Size** player setting makes captions up to three times larger, for reading from across the room |
 | [0011](patches/0011-Keep-a-TV-in-full-screen-through-error-dialogs.patch) | On a TV, error dialogs no longer take the player out of full screen, and the remote can select the fullscreen button |
+| [0012](patches/0012-Let-a-TV-remote-press-the-Skip-and-Resume-buttons.patch) | On a TV, the remote can press the **Skip** and **Resume at** buttons shown on the video |
 
 In detail:
 
@@ -262,6 +263,8 @@ In detail:
   - The D-pad drives focus navigation like a gamepad, and Up/Down leave text fields.
   - In the player, the D-pad shows the controls, and Down selects the control bar: play/pause, full screen, and settings for quality and speed.
     Each Back steps out one level: menu, control bar, fullscreen, the details view, then the mini player.
+  - **Skip** (in a skippable chapter, such as a sponsor segment) and **Resume at** (on a video watched part of the way) are selected when they appear, with a ring, so OK presses them instead of play/pause.
+    Up from the video selects them again, and Back hands OK back to play/pause.
   - While the mini player is open, the sidebar leads with **Now Playing** (back to full screen) and **Stop Video**.
     Play/Pause also brings it back to full screen (resuming it if paused), and the mini player says so.
   - With the mini player open, Back keeps going back through pages, and closes it only on a top-level page.

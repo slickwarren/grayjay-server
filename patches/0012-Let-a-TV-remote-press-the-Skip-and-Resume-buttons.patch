@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 18:55:42 -0800
+Subject: [PATCH 12/14] Let a TV remote press the Skip and Resume buttons
+
+On a TV, the remote drives the player as a whole: the D-pad seeks or
+walks the control bar, and OK plays or pauses. The buttons drawn on the
+video itself, Skip (in a skippable chapter, such as a sponsor segment)
+and Resume at (on a video watched part of the way), were out of its
+reach, so only a mouse could press them.
+
+- When one of them appears while the remote is on the video, it is
+  selected, as TV apps do with Skip Intro: a ring marks it, and OK
+  presses it instead of playing or pausing. Back, or Down from the
+  lowest one, hands OK back to the video.
+- Up from the video selects them again, lowest first: Resume sits just
+  above the control bar, Skip at the top. Left and Right still seek.
+- A selection ends when its button goes away: the chapter ends,
+  playback passes the resume point, or the controls hide (Skip is part
+  of them). The controls stay up 8 seconds while one is selected, as
+  they do for a control bar button.
+- Nothing is selected for you while the remote is on the control bar,
+  or on the page around a player that isn't in full screen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../PlayerControlsView/index.module.css       |  9 ++
+ .../player/PlayerControlsView/index.tsx       |  2 +-
+ .../player/VideoPlayerView/index.module.css   |  7 ++
+ .../player/VideoPlayerView/index.tsx          | 93 +++++++++++++++++--
+ 4 files changed, 101 insertions(+), 10 deletions(-)
+
+diff --git a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
+index 4290188..32e0fe4 100644
+--- a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
++++ b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.module.css
+@@ -398,3 +398,12 @@
+ .buttonContainer:has([data-tv-selected]) {
+     overflow: visible;
+ }
++
++/* Skip is a pill centred with a transform, so its ring keeps that shape and position. It stays dark
++   to keep its label readable over the video. */
++.container .skipButton[data-tv-selected] {
++    border-radius: 30px;
++    background-color: rgba(0, 0, 0, 0.7);
++    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.3), 0 0 0 7px #ffffff;
++    transform: translateX(-50%) scale(1.2);
++}
+diff --git a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+index f199a4c..9831462 100644
+--- a/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/PlayerControlsView/index.tsx
+@@ -518,7 +518,7 @@ const PlayerControlsView: Component<PlayerControlsProps> = (props) => {
+     return (
+         <div ref={containerRef} class={styles.container}>
+             <Show when={isSkippable$()}>
+-                <div class={styles.skipButton} onClick={props.onSkip}>
++                <div class={styles.skipButton} data-tv-overlay="skip" onClick={props.onSkip}>
+                     Skip
+                 </div>
+             </Show>
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
+index 6498023..2d76bab 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.module.css
+@@ -138,3 +138,10 @@
+ .captionsContainer div:empty {
+     display: none;
+ }
++
++/* The Resume button while a TV remote has it selected (VideoPlayerView's tvOverlay$), with the same
++   ring as the Skip button. */
++.resumeButton[data-tv-selected] {
++    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.3), 0 0 0 7px #ffffff;
++    transform: translateX(-50%) scale(1.2);
++}
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index 167b079..136677e 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -127,6 +127,9 @@ function absoluteUrl(relativeUrl: string): string {
+     return new URL(relativeUrl, window.location.origin).toString();
+ }
+ 
++/** A button shown on the video itself, marked in the DOM with the same value in data-tv-overlay. */
++type TvOverlay = "skip" | "resume";
++
+ const VideoPlayerView: Component<VideoProps> = (props) => {
+     const casting = useCasting()!;
+     
+@@ -143,6 +146,8 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     const [areControlsVisible, setAreControlsVisible] = createSignal(false);
+     // TV remote: the selected [data-tv-control] button in the control bar, or undefined while the D-pad drives the video.
+     const [tvControl$, setTvControl] = createSignal<number>();
++    // TV remote: the selected button on the video itself (Skip or Resume), which OK then presses instead of play/pause.
++    const [tvOverlay$, setTvOverlay] = createSignal<TvOverlay>();
+     const [duration, setDuration] = createSignal(Duration.fromMillis(0));
+     const [videoDimensions, setVideoDimensions] = createSignal({ width: 1920, height: 1080 });
+     const [thumbnailDimensions, setThumbnailDimensions] = createSignal({ width: 1920, height: 1080 });
+@@ -542,7 +547,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+                 return;
+             setAreControlsVisible(false);
+             setTvControl(undefined);
+-        }, untrack(tvControl$) !== undefined ? 8000 : 3000);
++        }, untrack(tvControl$) !== undefined || untrack(tvOverlay$) !== undefined ? 8000 : 3000);
+     };
+ 
+     const hideControls = () => {
+@@ -1808,33 +1813,94 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     // Left/Right seek and OK plays or pauses; Down selects the control bar, where Left/Right pick a
+     // button, OK presses it, and Up or Back go back to the video. Outside fullscreen (one Back away),
+     // Down from the bar leaves the player for the details and recommendations below.
++    // The Skip and Resume buttons on the video are selected when they appear, so OK presses them; Up
++    // from the video selects them again, and Down or Back go back to the video.
+     const tvControlButtons = (): HTMLElement[] =>
+         Array.from(containerRef?.querySelectorAll<HTMLElement>("[data-tv-control]") ?? [])
+             .filter((el) => getComputedStyle(el).display !== "none");
+ 
++    const isSkippableChapter = (chapter?: IChapter) =>
++        chapter?.type === ChapterType.SKIP || chapter?.type === ChapterType.SKIPPABLE;
++    const resumeVisible$ = createMemo(() => !!props.resumePosition && resumePositionVisible());
++
++    // The buttons on the video, lowest first: Resume sits just above the control bar, Skip at the top.
++    // Skip belongs to the controls (PlayerControlsView), so it only shows while they do.
++    const tvOverlays$ = createMemo((): TvOverlay[] => {
++        const overlays: TvOverlay[] = [];
++        if (resumeVisible$())
++            overlays.push("resume");
++        if (controlsVisible$() && isSkippableChapter(currentChapter$()))
++            overlays.push("skip");
++        return overlays;
++    }, [], { equals: (a, b) => a.length === b.length && a.every((overlay, i) => overlay === b[i]) });
++
++    // A selected button that goes away (its chapter ends, the controls hide, playback passes the
++    // resume point) hands OK back to the video.
++    createEffect(() => {
++        const overlay = tvOverlay$();
++        if (overlay !== undefined && !tvOverlays$().includes(overlay))
++            setTvOverlay(undefined);
++    });
++
+     // The play and pause buttons swap places, so the mark is reapplied when playback state changes.
+     createEffect(() => {
+         const selected = tvControl$();
++        const overlay = tvOverlay$();
+         isPlaying();
++        tvOverlays$();
+         for (const el of containerRef?.querySelectorAll("[data-tv-selected]") ?? [])
+             el.removeAttribute("data-tv-selected");
+-        if (selected !== undefined)
++        if (overlay !== undefined)
++            containerRef?.querySelector(`[data-tv-overlay="${overlay}"]`)?.setAttribute("data-tv-selected", "");
++        else if (selected !== undefined)
+             tvControlButtons()[selected]?.setAttribute("data-tv-selected", "");
+     });
+ 
+-    if (isTvRemote)
++    // As TV apps do with Skip Intro, a button that appears on the video is selected right away, so a
++    // single OK presses it. Only while the remote is on the video itself: not while it is on the
++    // control bar, or on the page around a player that isn't fullscreen.
++    const tvSelectOnAppear = (overlay: TvOverlay) => {
++        if (!props.focusable || untrack(tvControl$) !== undefined || document.activeElement !== containerRef)
++            return;
++        // Selected first, so the controls (and with them Skip) stay up for the longer time.
++        batch(() => {
++            setTvOverlay(overlay);
++            showControls();
++        });
++    };
++
++    if (isTvRemote) {
+         createEffect(on(isPlaying, () => showControls(), { defer: true }));
++        // Only SKIPPABLE chapters: the player skips SKIP chapters by itself.
++        const skippableChapter$ = createMemo(() => {
++            const chapter = currentChapter$();
++            return chapter?.type === ChapterType.SKIPPABLE ? chapter : undefined;
++        });
++        createEffect(on(skippableChapter$, (chapter) => { if (chapter) tvSelectOnAppear("skip"); }));
++        createEffect(on(resumeVisible$, (visible) => { if (visible) tvSelectOnAppear("resume"); }));
++    }
+ 
+     const tvSeekBy = (ms: number) =>
+         void seek(Duration.fromMillis(Math.max(Math.min(duration().toMillis(), position().toMillis() + ms), 0)));
+ 
+     const tvDirection = (dir: Direction): boolean => {
+         const selected = tvControl$();
+-        if (selected === undefined) {
++        const overlay = tvOverlay$();
++        if (overlay !== undefined) {
++            // Up and Down climb through the buttons on the video, and Down from the lowest goes back to it.
++            const overlays = tvOverlays$();
++            const index = overlays.indexOf(overlay);
++            if (dir === 'left') tvSeekBy(-5000);
++            else if (dir === 'right') tvSeekBy(5000);
++            else if (dir === 'up') setTvOverlay(overlays[Math.min(overlays.length - 1, index + 1)]);
++            else if (dir === 'down') setTvOverlay(overlays[index - 1]);
++            else return false;
++        } else if (selected === undefined) {
+             if (dir === 'left') tvSeekBy(-5000);
+             else if (dir === 'right') tvSeekBy(5000);
+             else if (dir === 'down') setTvControl(0);
+-            else if (dir !== 'up') return false;
++            else if (dir === 'up') setTvOverlay(tvOverlays$()[0]);
++            else return false;
+         } else {
+             const last = tvControlButtons().length - 1;
+             if (dir === 'left') setTvControl(Math.max(0, selected - 1));
+@@ -1852,7 +1918,13 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+ 
+     const tvPress = () => {
+         const selected = tvControl$();
+-        if (selected === undefined)
++        const overlay = tvOverlay$();
++        setTvOverlay(undefined);
++        if (overlay === "skip")
++            onSkip();
++        else if (overlay === "resume" && props.resumePosition)
++            void seek(props.resumePosition);
++        else if (selected === undefined)
+             void togglePlay();
+         else
+             tvControlButtons()[selected]?.click();
+@@ -1860,9 +1932,12 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     };
+ 
+     const tvBack = () => {
+-        if (tvControl$() === undefined)
++        if (tvControl$() === undefined && tvOverlay$() === undefined)
+             return false;
+-        setTvControl(undefined);
++        batch(() => {
++            setTvControl(undefined);
++            setTvOverlay(undefined);
++        });
+         showControls();
+         return true;
+     };
+@@ -2090,7 +2165,7 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+             </Show>
+ 
+             <Show when={props.resumePosition && resumePositionVisible()}>
+-                <div class={styles.resumeButton} onClick={async () => {
++                <div class={styles.resumeButton} data-tv-overlay="resume" onClick={async () => {
+                     if (props.resumePosition) {
+                         await seek(props.resumePosition);
+                     }

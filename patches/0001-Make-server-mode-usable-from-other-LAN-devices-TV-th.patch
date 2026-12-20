@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 12:56:37 -0800
-Subject: [PATCH 01/11] Make --server mode usable from other LAN devices (TV
+Subject: [PATCH 01/14] Make --server mode usable from other LAN devices (TV
  thin client)
 
 Server mode previously refused to start without --ignore-security, which
