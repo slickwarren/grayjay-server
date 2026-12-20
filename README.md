@@ -23,6 +23,17 @@ The patches fix exactly that and nothing else. The goals:
 - **Build from upstream every time.** Nothing here goes stale. Moving to a newer Grayjay means rebasing a few patches.
 - **Stay offerable upstream.** Each patch is a normal commit, with its own explanation.
 
+## Status
+
+A personal project, shared as is. It has been in daily use on one setup since December 2026:
+
+- a Samsung QN65S90D TV (2024, Tizen 8.0), running [grayjay-tizen](https://github.com/slickwarren/grayjay-tizen);
+- the server in Docker on a Linux machine on the same LAN, updated automatically from upstream releases;
+- a Pixel 7 with Grayjay for Android 421, which sent the YouTube login.
+
+Other TVs, phones and networks are untested. Issues are welcome, but there's no promise of fixes. This is
+not FUTO's build, so please don't report its problems to them.
+
 ## How it works
 
 `./deploy.sh` does everything, in this order:
@@ -264,7 +275,7 @@ In detail:
 
 [`upstream.ref`](upstream.ref) names it:
 
-- `release` (the default): upstream's newest release. Upstream tags its releases with plain numbers; release 25 is commit 84bd279, from December 2026.
+- `release` (the default): upstream's newest release. Upstream tags its releases with plain numbers; release 26 is commit 52a38a0, from December 2026, and the patches are rebased onto it.
 - `master`: upstream's latest commit.
 - A commit or a tag: that one, pinned. Automatic updates then have nothing new to build.
 
