@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caleb Warren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 20:53:52 -0800
+Subject: [PATCH 14/14] Walk the TV control bar in the order it is drawn
+
+Since "Keep a TV in full screen through error dialogs" put the
+fullscreen button on the control bar, the remote could no longer reach
+the settings button. The remote walked the bar's buttons in DOM order,
+but the right-hand buttons are laid out in reverse (row-reverse): in the
+DOM the fullscreen button comes before settings, and on screen it sits
+to its right. So Right from play/pause jumped over the gear to
+fullscreen, and Left jumped back over it to play/pause. Only Right from
+fullscreen, at the right-hand end, reached the gear.
+
+The remote now walks the buttons left to right, as they are drawn:
+play/pause, settings, then fullscreen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/components/player/VideoPlayerView/index.tsx        | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+index 136677e..40e00c5 100644
+--- a/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
++++ b/Grayjay.Desktop.Web/src/components/player/VideoPlayerView/index.tsx
+@@ -1815,9 +1815,14 @@ const VideoPlayerView: Component<VideoProps> = (props) => {
+     // Down from the bar leaves the player for the details and recommendations below.
+     // The Skip and Resume buttons on the video are selected when they appear, so OK presses them; Up
+     // from the video selects them again, and Down or Back go back to the video.
++    // In the order they are drawn, left to right. The right-hand buttons are laid out in reverse
++    // (row-reverse), so in the DOM the fullscreen button comes before settings but sits to its right.
+     const tvControlButtons = (): HTMLElement[] =>
+         Array.from(containerRef?.querySelectorAll<HTMLElement>("[data-tv-control]") ?? [])
+-            .filter((el) => getComputedStyle(el).display !== "none");
++            .filter((el) => getComputedStyle(el).display !== "none")
++            .map((el) => ({ el, left: el.getBoundingClientRect().left }))
++            .sort((a, b) => a.left - b.left)
++            .map(({ el }) => el);
+ 
+     const isSkippableChapter = (chapter?: IChapter) =>
+         chapter?.type === ChapterType.SKIP || chapter?.type === ChapterType.SKIPPABLE;

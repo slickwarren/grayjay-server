@@ -233,6 +233,7 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0011](patches/0011-Keep-a-TV-in-full-screen-through-error-dialogs.patch) | On a TV, error dialogs no longer take the player out of full screen, and the remote can select the fullscreen button |
 | [0012](patches/0012-Let-a-TV-remote-press-the-Skip-and-Resume-buttons.patch) | On a TV, the remote can press the **Skip** and **Resume at** buttons shown on the video |
 | [0013](patches/0013-Show-tips-for-the-TV-remote-when-Grayjay-starts-on-a.patch) | On a TV, tips for the remote (the mini player, the keys during a video, syncing with a phone, captions) show when the app starts, until turned off |
+| [0014](patches/0014-Walk-the-TV-control-bar-in-the-order-it-is-drawn.patch) | On a TV, Left and Right walk the player's control bar in screen order again, so the remote reaches the settings button |
 
 In detail:
 
@@ -262,7 +263,7 @@ In detail:
   - Play/Pause, Fast-forward and Rewind become the player's Space, L and J.
   - The on-screen keyboard's Done key submits like Enter.
   - The D-pad drives focus navigation like a gamepad, and Up/Down leave text fields.
-  - In the player, the D-pad shows the controls, and Down selects the control bar: play/pause, full screen, and settings for quality and speed.
+  - In the player, the D-pad shows the controls, and Down selects the control bar. Left and Right walk it in screen order: play/pause, settings for quality and speed, then full screen.
     Each Back steps out one level: menu, control bar, fullscreen, the details view, then the mini player.
   - **Skip** (in a skippable chapter, such as a sponsor segment) and **Resume at** (on a video watched part of the way) are selected when they appear, with a ring, so OK presses them instead of play/pause.
     Up from the video selects them again, and Back hands OK back to play/pause.
