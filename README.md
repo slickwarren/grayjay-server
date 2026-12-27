@@ -108,6 +108,7 @@ Set these in `deploy.env` (git-ignored), or in the environment:
 | `IMAGE_NAME` | `grayjay-server` | image repository name |
 | `TV_HOST` | *(empty)* | the TV's address. Deploys wait while it is on with Grayjay on screen. Empty: only check for video playing |
 | `TV_APP_ID` | `Pq4pztytHO.Grayjay` | the TV app's id, as the TV's API (port 8001) knows it |
+| `TRAILER_CLIENTS` | *(empty: off)* | addresses of the devices that may play trailers without pairing, separated by commas (see [Trailers for another app](#trailers-for-another-app)). On a server that updates itself, set it in that server's `deploy.env` too |
 | `UPSTREAM_REF` | contents of `upstream.ref` | `release`, `master`, or a commit or tag (see [Which upstream gets built](#which-upstream-gets-built)); `--upstream <ref>` overrides it per run |
 | `UPSTREAM_URL` | FUTO's GitLab | upstream repository |
 | `BUILD_DIR` | `.build/Grayjay.Desktop` | where the upstream checkout lives |
@@ -173,6 +174,21 @@ To send a login again later, for example after signing out: on the phone, open *
 - Sync stays on your home network: in server mode it never uses FUTO's relay (patch 0008). The phone has to be on the same network to send a login. Sync stays off until you turn it on.
 - To sign out, choose **Logout** on the plugin's page.
 
+## Trailers for another app
+
+A media center on the TV, such as Jellyfin, can play its YouTube trailers through this server, so the TV itself needs no internet access.
+The app embeds this page in an iframe, and drives it with the `postMessage` commands listed at the top of `src/trailer/main.ts` (patch 0015):
+
+```
+http://<server>:11338/web/trailer/index.html?v=<YouTube video id>
+```
+
+It is off until `TRAILER_CLIENTS` names the TV's address, which should be a fixed one (a static DHCP lease).
+A listed device gets that page, its script and the manifest of one YouTube video at a time without pairing, and nothing else.
+Trailers leave no trace in Grayjay's history, and don't report a view to YouTube. YouTube still sees the server fetch the video, with the server's login if it has one.
+
+[slickwarren/jellyfin-web](https://github.com/slickwarren/jellyfin-web) uses it in `src/assets/youtube/relay.html`, and falls back to YouTube's own player when this server can't play a trailer.
+
 ## Automatic updates
 
 The server can keep itself up to date. Early each morning, a systemd timer checks upstream. When upstream has a new release, the timer builds it with the patches and swaps the container.
@@ -234,6 +250,8 @@ The server builds the patches it was last given, so changed patches still reach 
 | [0012](patches/0012-Let-a-TV-remote-press-the-Skip-and-Resume-buttons.patch) | On a TV, the remote can press the **Skip** and **Resume at** buttons shown on the video |
 | [0013](patches/0013-Show-tips-for-the-TV-remote-when-Grayjay-starts-on-a.patch) | On a TV, tips for the remote (the mini player, the keys during a video, syncing with a phone, captions) show when the app starts, until turned off |
 | [0014](patches/0014-Walk-the-TV-control-bar-in-the-order-it-is-drawn.patch) | On a TV, Left and Right walk the player's control bar in screen order again, so the remote reaches the settings button |
+| [0015](patches/0015-Let-another-app-on-a-listed-device-play-a-YouTube-vi.patch) | Another app on a listed device can embed a bare YouTube player (off by default) |
+| [0016](patches/0016-Load-all-pictures-through-the-server-on-a-TV.patch) | On a TV, every picture loads through the server, so none needs the TV to reach the internet |
 
 In detail:
 

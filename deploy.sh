@@ -32,6 +32,7 @@ DATA_VOLUME="${DATA_VOLUME:-grayjay-data}"
 BUILD_MEMORY="${BUILD_MEMORY:-}"         # memory cap for the build, such as 4g; empty means no cap
 TV_HOST="${TV_HOST:-}"                   # the TV's address, to hold back a deploy while Grayjay is on screen
 TV_APP_ID="${TV_APP_ID:-Pq4pztytHO.Grayjay}"
+TRAILER_CLIENTS="${TRAILER_CLIENTS:-}"   # devices that may play trailers without pairing (README: Trailers for another app)
 KEEP_IMAGES="${KEEP_IMAGES:-3}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-5}"
 BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
@@ -308,6 +309,7 @@ start_container() {
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
     docker run -d --name "$CONTAINER_NAME" --restart unless-stopped --network host \
         -v "$DATA_VOLUME:/data" \
+        -e GRAYJAY_TRAILER_CLIENTS="$TRAILER_CLIENTS" \
         --label com.centurylinklabs.watchtower.enable=false \
         "$1" >/dev/null
 }
@@ -466,8 +468,8 @@ install_updater() {
 Deploy them first, or pass --now to let its next automatic update deploy them."
         fi
         sync_to_host
-        ssh_host "$(printf 'TV_HOST=%q TV_APP_ID=%q BUILD_MEMORY=%q CONTAINER_NAME=%q DATA_VOLUME=%q IMAGE_NAME=%q KEEP_IMAGES=%q' \
-            "$TV_HOST" "$TV_APP_ID" "${BUILD_MEMORY:-4g}" "$CONTAINER_NAME" "$DATA_VOLUME" "$IMAGE_NAME" "$KEEP_IMAGES") \
+        ssh_host "$(printf 'TV_HOST=%q TV_APP_ID=%q TRAILER_CLIENTS=%q BUILD_MEMORY=%q CONTAINER_NAME=%q DATA_VOLUME=%q IMAGE_NAME=%q KEEP_IMAGES=%q' \
+            "$TV_HOST" "$TV_APP_ID" "$TRAILER_CLIENTS" "${BUILD_MEMORY:-4g}" "$CONTAINER_NAME" "$DATA_VOLUME" "$IMAGE_NAME" "$KEEP_IMAGES") \
             $(printf %q "$REMOTE_DIR")/deploy.sh install-updater"
         return
     fi
@@ -485,6 +487,7 @@ KEEP_IMAGES=$KEEP_IMAGES
 BUILD_MEMORY=${BUILD_MEMORY:-4g}
 TV_HOST=$TV_HOST
 TV_APP_ID=$TV_APP_ID
+TRAILER_CLIENTS=$TRAILER_CLIENTS
 EOF
     fi
     if [[ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != "yes" ]]; then

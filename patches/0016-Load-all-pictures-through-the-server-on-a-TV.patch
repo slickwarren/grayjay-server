@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: slickwarren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 16:15:12 -0800
+Subject: [PATCH 16/16] Load all pictures through the server on a TV
+
+History thumbnails, channel pictures and plugin icons were loaded straight
+from the internet, so they were missing on a TV that may only reach the
+local network, and showed the TV to the picture's host otherwise.
+---
+ Grayjay.Desktop.Web/src/index.tsx       |  1 +
+ Grayjay.Desktop.Web/src/remoteImages.ts | 41 +++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+)
+ create mode 100644 Grayjay.Desktop.Web/src/remoteImages.ts
+
+diff --git a/Grayjay.Desktop.Web/src/index.tsx b/Grayjay.Desktop.Web/src/index.tsx
+index c92233e..91d16ce 100644
+--- a/Grayjay.Desktop.Web/src/index.tsx
++++ b/Grayjay.Desktop.Web/src/index.tsx
+@@ -1,5 +1,6 @@
+ /* @refresh reload */
+ import './tvKeys';
++import './remoteImages';
+ import { render } from 'solid-js/web';
+ 
+ import './index.css';
+diff --git a/Grayjay.Desktop.Web/src/remoteImages.ts b/Grayjay.Desktop.Web/src/remoteImages.ts
+new file mode 100644
+index 0000000..93fe422
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/remoteImages.ts
+@@ -0,0 +1,41 @@
++/**
++ * Loads every picture from the internet through the server when the UI runs on a TV.
++ *
++ * Most thumbnails already use proxyImage(), but many pictures (history, channels, plugin icons) are given
++ * their internet address as is, which fails on a TV that may only reach the local network, and tells the
++ * picture's host about the TV when it may reach more. Rather than changing each of those places, this
++ * rewrites the address where the page sets it: on <img src>, and on inline background images.
++ *
++ * Imported for its side effect, before anything renders.
++ */
++import { isTvRemote } from './tvKeys';
++
++function viaServer(url: string): string {
++    if (!/^https?:\/\//i.test(url) || url.startsWith(window.location.origin + '/')) {
++        return url;
++    }
++    return `/proxy/Image?url=${encodeURIComponent(url)}`;
++}
++
++function cssViaServer(css: string): string {
++    return css.replace(/url\(\s*(["']?)(https?:\/\/.*?)\1\s*\)/gi, (_, _quote, url) => `url("${viaServer(url)}")`);
++}
++
++if (isTvRemote) {
++    const setAttribute = Element.prototype.setAttribute;
++    HTMLImageElement.prototype.setAttribute = function (name: string, value: string) {
++        setAttribute.call(this, name, name.toLowerCase() === 'src' && typeof value === 'string' ? viaServer(value) : value);
++    };
++
++    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!;
++    Object.defineProperty(HTMLImageElement.prototype, 'src', {
++        ...src,
++        set(value: string) { src.set!.call(this, typeof value === 'string' ? viaServer(value) : value); }
++    });
++
++    const setProperty = CSSStyleDeclaration.prototype.setProperty;
++    CSSStyleDeclaration.prototype.setProperty = function (name: string, value: string | null, priority?: string) {
++        const isBackground = name === 'background-image' || name === 'background';
++        setProperty.call(this, name, isBackground && typeof value === 'string' ? cssViaServer(value) : value, priority);
++    };
++}

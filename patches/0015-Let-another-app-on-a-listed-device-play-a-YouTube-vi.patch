@@ -1,0 +1,553 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: slickwarren <16691014+slickwarren@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 16:15:12 -0800
+Subject: [PATCH 15/16] Let another app on a listed device play a YouTube video
+
+A media center on a TV can show its YouTube trailers through this server,
+so that the TV itself needs no internet access. It embeds
+/web/trailer/index.html?v=<video id> and drives it through postMessage.
+
+Off unless GRAYJAY_TRAILER_CLIENTS lists the device's address. A listed
+device gets that page, its script and one video's manifest without
+pairing, and nothing else. The video gets no history entry and no playback
+tracker.
+---
+ .../Controllers/TrailerController.cs          | 129 +++++++++++++++
+ Grayjay.ClientServer/GrayjayServer.cs         |   4 +
+ Grayjay.ClientServer/ServerModeAuth.cs        |   4 +-
+ Grayjay.ClientServer/TrailerAccess.cs         |  53 ++++++
+ Grayjay.Desktop.Tests/TrailerAccessTests.cs   |  59 +++++++
+ Grayjay.Desktop.Web/package.json              |   2 +-
+ Grayjay.Desktop.Web/src/trailer/index.html    |  16 ++
+ Grayjay.Desktop.Web/src/trailer/main.ts       | 156 ++++++++++++++++++
+ Grayjay.Desktop.Web/vite.trailer.config.ts    |  16 ++
+ 9 files changed, 436 insertions(+), 3 deletions(-)
+ create mode 100644 Grayjay.ClientServer/Controllers/TrailerController.cs
+ create mode 100644 Grayjay.ClientServer/TrailerAccess.cs
+ create mode 100644 Grayjay.Desktop.Tests/TrailerAccessTests.cs
+ create mode 100644 Grayjay.Desktop.Web/src/trailer/index.html
+ create mode 100644 Grayjay.Desktop.Web/src/trailer/main.ts
+ create mode 100644 Grayjay.Desktop.Web/vite.trailer.config.ts
+
+diff --git a/Grayjay.ClientServer/Controllers/TrailerController.cs b/Grayjay.ClientServer/Controllers/TrailerController.cs
+new file mode 100644
+index 0000000..e79075d
+--- /dev/null
++++ b/Grayjay.ClientServer/Controllers/TrailerController.cs
+@@ -0,0 +1,129 @@
++using System.Collections.Concurrent;
++using System.Text.RegularExpressions;
++using Grayjay.ClientServer.Proxy;
++using Grayjay.ClientServer.Settings;
++using Grayjay.ClientServer.States;
++using Grayjay.Desktop.POC;
++using Grayjay.Desktop.POC.Port.States;
++using Grayjay.Engine.Exceptions;
++using Grayjay.Engine.Models.Detail;
++using Grayjay.Engine.Models.Video;
++using Grayjay.Engine.Models.Video.Sources;
++using Microsoft.AspNetCore.Mvc;
++
++namespace Grayjay.ClientServer.Controllers
++{
++    /// <summary>
++    /// Plays one YouTube video for the trailer player page (Grayjay.Desktop.Web/src/trailer), which another
++    /// app embeds. See TrailerAccess for who may use it.
++    ///
++    /// It never touches what the Grayjay UI keeps: the video gets no history entry and no playback tracker
++    /// (which is what reports a view to YouTube), and it plays in a window state of its own.
++    /// </summary>
++    [Route("[controller]/[action]")]
++    public class TrailerController : ControllerBase
++    {
++        private static readonly Regex YouTubeId = new("^[A-Za-z0-9_-]{11}$", RegexOptions.Compiled);
++
++        /// <summary>One per device, so a device's next trailer replaces its last one.</summary>
++        private sealed class Session
++        {
++            public readonly SemaphoreSlim Lock = new(1, 1);
++            public readonly WindowState State;
++            public long RequestId;
++            public Session(string id) => State = new WindowState(id);
++        }
++        private static readonly ConcurrentDictionary<string, Session> _sessions = new();
++
++        [HttpGet]
++        public async Task<IActionResult> Manifest(string? v)
++        {
++            Response.Headers.CacheControl = "no-store";
++            if (v == null || !YouTubeId.IsMatch(v))
++                return Fail("This is not a YouTube video id.", StatusCodes.Status400BadRequest);
++
++            var url = "https://www.youtube.com/watch?v=" + v;
++            if (StatePlatform.GetContentClientOrNull(url) == null)
++                return Fail("No enabled plugin plays YouTube videos.", StatusCodes.Status503ServiceUnavailable);
++
++            // Always the LAN-facing media proxy, at the address this device reached the server on.
++            var proxy = new ProxySettings(false, proxyAddress: TrailerAccess.Normalize(HttpContext.Connection.LocalIpAddress!));
++            var device = TrailerAccess.Normalize(HttpContext.Connection.RemoteIpAddress!).ToString();
++            var session = _sessions.GetOrAdd(device, id => new Session("trailer-" + id));
++
++            await session.Lock.WaitAsync(HttpContext.RequestAborted);
++            try
++            {
++                for (var attempt = 0; ; attempt++)
++                {
++                    try
++                    {
++                        // Plugin calls block, so they run off the request thread.
++                        return Content(await Task.Run(() => GenerateManifest(session, url, proxy)), "application/dash+xml");
++                    }
++                    catch (Exception ex) when (attempt == 0 && FindReloadRequired(ex) != null)
++                    {
++                        await StatePlatform.HandleReloadRequired(FindReloadRequired(ex)!);
++                    }
++                }
++            }
++            catch (Exception ex)
++            {
++                Logger.w(nameof(TrailerController), $"Could not play trailer {v}: {ex.GetBaseException().Message}", ex);
++                return Fail(ex.GetBaseException().Message, StatusCodes.Status502BadGateway);
++            }
++            finally
++            {
++                session.Lock.Release();
++            }
++        }
++
++        private static async Task<string> GenerateManifest(Session session, string url, ProxySettings proxy)
++        {
++            if (StatePlatform.GetContentDetails(url) is not PlatformVideoDetails video)
++                throw new InvalidOperationException("The plugin did not return a video.");
++            if (video.IsLive)
++                throw new InvalidOperationException("Livestreams are not supported.");
++
++            var (videoIndex, audioIndex) = SelectSources(video);
++
++            var details = session.State.DetailsState;
++            var requestId = ++session.RequestId;
++            details.TryBeginVideoLoad(requestId, out _);
++            details.TryCommitVideoLoad(requestId, video, null, null, out _);
++            var (manifest, _) = DetailsController.GenerateSourceDash(session.State, videoIndex, audioIndex, -1, proxySettings: proxy);
++            return await manifest;
++        }
++
++        /// <summary>
++        /// The same choice the UI makes for a new video (preferred quality, primary language), among the
++        /// sources that can be turned into a DASH manifest for another device.
++        /// </summary>
++        public static (int VideoIndex, int AudioIndex) SelectSources(PlatformVideoDetails video)
++        {
++            var allVideo = video.Video.VideoSources ?? Array.Empty<IVideoSource>();
++            var allAudio = (video.Video as UnMuxedVideoDescriptor)?.AudioSources ?? Array.Empty<IAudioSource>();
++            var videoSources = allVideo.Where(x => x is DashManifestRawSource or VideoUrlSource && x is not IWidevineSource).ToList();
++            var audioSources = allAudio.Where(x => x is DashManifestRawAudioSource or AudioUrlSource && x is not IWidevineSource).ToList();
++
++            var (videoIndex, audioIndex) = DetailsController.SelectAutoSourcePair(videoSources, audioSources, false,
++                GrayjaySettings.Instance.Playback.GetPreferredQualityPixelCount(), GrayjaySettings.Instance.Playback.GetPrimaryLanguage());
++            if (videoIndex < 0)
++                throw new InvalidOperationException("The video has no source this can play (it has: "
++                    + string.Join(", ", allVideo.Select(x => x.GetType().Name).Distinct()) + ").");
++
++            return (Array.IndexOf(allVideo, videoSources[videoIndex]),
++                audioIndex >= 0 ? Array.IndexOf(allAudio, audioSources[audioIndex]) : -1);
++        }
++
++        private static ScriptReloadRequiredException? FindReloadRequired(Exception? ex)
++        {
++            for (; ex != null; ex = ex.InnerException)
++                if (ex is ScriptReloadRequiredException reload)
++                    return reload;
++            return null;
++        }
++
++        private ObjectResult Fail(string message, int status) => StatusCode(status, new { error = message });
++    }
++}
+diff --git a/Grayjay.ClientServer/GrayjayServer.cs b/Grayjay.ClientServer/GrayjayServer.cs
+index c450ed3..54ca60e 100644
+--- a/Grayjay.ClientServer/GrayjayServer.cs
++++ b/Grayjay.ClientServer/GrayjayServer.cs
+@@ -110,6 +110,7 @@ namespace Grayjay.ClientServer
+             if (ServerMode && UseTokenSecurity)
+             {
+                 ServerModeAuth.LoadOrCreateToken(Directories.Base);
++                TrailerAccess.Load();
+                 Logger.i(nameof(GrayjayServer), ServerModeAuth.TokenFromEnvironment
+                     ? $"Server mode access token taken from {ServerModeAuth.TokenEnvironmentVariable}."
+                     : $"Server mode access token {(ServerModeAuth.TokenCreated ? "created in" : "read from")} {ServerModeAuth.TokenFilePath}.");
+@@ -184,6 +185,9 @@ namespace Grayjay.ClientServer
+                     OnPrepareResponse = (act) =>
+                     {
+                         act.Context.Response.Headers.Append("Referrer-Policy", "no-referrer");
++                        // The trailer player keeps its file names across versions, so a browser has to ask each time.
++                        if (act.Context.Request.Path.StartsWithSegments("/web/trailer"))
++                            act.Context.Response.Headers.CacheControl = "no-cache";
+                     }
+                 });
+ 
+diff --git a/Grayjay.ClientServer/ServerModeAuth.cs b/Grayjay.ClientServer/ServerModeAuth.cs
+index cfbc7fd..6c0787d 100644
+--- a/Grayjay.ClientServer/ServerModeAuth.cs
++++ b/Grayjay.ClientServer/ServerModeAuth.cs
+@@ -13,7 +13,7 @@ namespace Grayjay.ClientServer
+     /// GRAYJAY_SERVER_TOKEN, or from the "server_token" file in the data directory, which is created
+     /// on first start with owner-only permissions. A browser pairs once through /pair, which trades
+     /// the secret for an HttpOnly, SameSite=Strict cookie. Every request, static files and the
+-    /// WebSocket included, then needs that cookie.
++    /// WebSocket included, then needs that cookie. The one exception is TrailerAccess, which is off by default.
+     /// </summary>
+     public static class ServerModeAuth
+     {
+@@ -92,7 +92,7 @@ namespace Grayjay.ClientServer
+                 return;
+             }
+ 
+-            if (ServerModeAuth.IsAuthorized(context))
++            if (ServerModeAuth.IsAuthorized(context) || TrailerAccess.IsAllowed(context))
+             {
+                 context.Items[ServerModeAuth.AuthorizedItemKey] = true;
+                 await _next(context);
+diff --git a/Grayjay.ClientServer/TrailerAccess.cs b/Grayjay.ClientServer/TrailerAccess.cs
+new file mode 100644
+index 0000000..08e5176
+--- /dev/null
++++ b/Grayjay.ClientServer/TrailerAccess.cs
+@@ -0,0 +1,53 @@
++using System.Net;
++using Grayjay.Desktop.POC;
++
++namespace Grayjay.ClientServer
++{
++    /// <summary>
++    /// Lets another app on a trusted device show a YouTube video through this server without pairing, for
++    /// example a media center on a TV that plays its trailers. The pairing cookie can't be used for that:
++    /// it is SameSite=Strict, so a page embedded in another app never sends it.
++    ///
++    /// Off unless GRAYJAY_TRAILER_CLIENTS lists the addresses of the devices that may do this, separated by
++    /// commas. Those devices get the trailer player page, its script and the manifest of one YouTube video
++    /// at a time, and nothing else: no settings, no plugins, no history and no other url.
++    /// </summary>
++    public static class TrailerAccess
++    {
++        public const string ClientsEnvironmentVariable = "GRAYJAY_TRAILER_CLIENTS";
++        public const string PlayerPath = "/web/trailer/index.html";
++        public const string PlayerScriptPath = "/web/trailer/trailer.js";
++        public const string ManifestPath = "/Trailer/Manifest";
++
++        private static readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase) { PlayerPath, PlayerScriptPath, ManifestPath };
++        private static HashSet<IPAddress> _clients = new();
++
++        public static void Load() => _clients = ParseClients(Environment.GetEnvironmentVariable(ClientsEnvironmentVariable));
++
++        public static HashSet<IPAddress> ParseClients(string? list)
++        {
++            var clients = new HashSet<IPAddress>();
++            foreach (var entry in (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
++            {
++                if (IPAddress.TryParse(entry, out var address))
++                    clients.Add(Normalize(address));
++                else
++                    Logger.w(nameof(TrailerAccess), $"Ignoring '{entry}' in {ClientsEnvironmentVariable}: it is not an IP address.");
++            }
++            return clients;
++        }
++
++        public static bool IsAllowed(HttpContext context) => IsAllowed(_clients, context);
++
++        public static bool IsAllowed(HashSet<IPAddress> clients, HttpContext context)
++        {
++            var remote = context.Connection.RemoteIpAddress;
++            return clients.Count > 0 && remote != null
++                && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
++                && _paths.Contains(context.Request.Path.Value ?? "")
++                && clients.Contains(Normalize(remote));
++        }
++
++        public static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
++    }
++}
+diff --git a/Grayjay.Desktop.Tests/TrailerAccessTests.cs b/Grayjay.Desktop.Tests/TrailerAccessTests.cs
+new file mode 100644
+index 0000000..bc464ab
+--- /dev/null
++++ b/Grayjay.Desktop.Tests/TrailerAccessTests.cs
+@@ -0,0 +1,59 @@
++using System.Net;
++using Grayjay.ClientServer;
++using Microsoft.AspNetCore.Http;
++
++namespace Grayjay.Desktop.Tests
++{
++    [TestClass]
++    public class TrailerAccessTests
++    {
++        private const string Tv = "192.168.1.50";
++
++        private static bool Allowed(string? clients, string path, string remote = Tv, string method = "GET")
++        {
++            var context = new DefaultHttpContext();
++            context.Request.Method = method;
++            context.Request.Path = path;
++            context.Connection.RemoteIpAddress = IPAddress.Parse(remote);
++            return TrailerAccess.IsAllowed(TrailerAccess.ParseClients(clients), context);
++        }
++
++        [TestMethod]
++        [DataRow(null)]
++        [DataRow("")]
++        [DataRow(" , ")]
++        [DataRow("not-an-address")]
++        public void OffUnlessADeviceIsListed(string? clients) => Assert.IsFalse(Allowed(clients, TrailerAccess.ManifestPath));
++
++        [TestMethod]
++        [DataRow(TrailerAccess.ManifestPath)]
++        [DataRow(TrailerAccess.PlayerPath)]
++        [DataRow(TrailerAccess.PlayerScriptPath)]
++        [DataRow("/trailer/manifest")]
++        public void AListedDeviceGetsThePlayer(string path)
++        {
++            Assert.IsTrue(Allowed($"10.0.0.9, {Tv}", path));
++            Assert.IsTrue(Allowed(Tv, path, "::ffff:" + Tv));
++        }
++
++        [TestMethod]
++        [DataRow("/")]
++        [DataRow("/web/index.html")]
++        [DataRow("/web/trailer/")]
++        [DataRow("/web/trailer/other.js")]
++        [DataRow("/Trailer/Manifest/x")]
++        [DataRow("/Trailer")]
++        [DataRow("/Sources/SourcesEnabled")]
++        [DataRow("/proxy/Image")]
++        [DataRow("/ws")]
++        public void AListedDeviceGetsNothingElse(string path) => Assert.IsFalse(Allowed(Tv, path));
++
++        [TestMethod]
++        public void OtherDevicesAndMethodsAreRefused()
++        {
++            Assert.IsFalse(Allowed(Tv, TrailerAccess.ManifestPath, "192.168.1.51"));
++            Assert.IsFalse(Allowed(Tv, TrailerAccess.ManifestPath, "127.0.0.1"));
++            Assert.IsFalse(Allowed(Tv, TrailerAccess.ManifestPath, method: "POST"));
++        }
++    }
++}
+diff --git a/Grayjay.Desktop.Web/package.json b/Grayjay.Desktop.Web/package.json
+index c3831f3..2f39bbe 100644
+--- a/Grayjay.Desktop.Web/package.json
++++ b/Grayjay.Desktop.Web/package.json
+@@ -5,7 +5,7 @@
+   "scripts": {
+     "start": "vite",
+     "dev": "vite",
+-    "build": "vite build",
++    "build": "vite build && vite build --config vite.trailer.config.ts",
+     "serve": "vite preview"
+   },
+   "devDependencies": {
+diff --git a/Grayjay.Desktop.Web/src/trailer/index.html b/Grayjay.Desktop.Web/src/trailer/index.html
+new file mode 100644
+index 0000000..548a522
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/trailer/index.html
+@@ -0,0 +1,16 @@
++<!DOCTYPE html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <meta name="referrer" content="no-referrer" />
++    <title>Trailer</title>
++    <style>
++      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
++      video { display: block; width: 100%; height: 100%; object-fit: contain; }
++    </style>
++  </head>
++  <body>
++    <video id="player" playsinline></video>
++    <script src="./main.ts" type="module"></script>
++  </body>
++</html>
+diff --git a/Grayjay.Desktop.Web/src/trailer/main.ts b/Grayjay.Desktop.Web/src/trailer/main.ts
+new file mode 100644
+index 0000000..991c26c
+--- /dev/null
++++ b/Grayjay.Desktop.Web/src/trailer/main.ts
+@@ -0,0 +1,156 @@
++/**
++ * A bare player for one YouTube video, for another app to embed in an iframe:
++ *
++ *   /web/trailer/index.html?v=<YouTube video id>
++ *
++ * It has no controls of its own. The embedding page drives it through postMessage, with the messages of
++ * the YouTube relay page in slickwarren/jellyfin-web (src/assets/youtube/relay.html), so that page can pass
++ * them straight on. The server decides which devices may open it: see TrailerAccess.cs.
++ *
++ * To the parent: { ns, type, data }
++ *   hello                the page runs, so this device is allowed to use it
++ *   ready                the video can play
++ *   state                { currentTime, duration, playerState, volume, muted }, four times a second
++ *   stateChange          a YT.PlayerState value
++ *   error                why the video can't play
++ * From the parent: { ns, cmd, arg }
++ *   play, pause, stop, seek (seconds), volume (0-100), mute (boolean)
++ */
++import * as dashjs from 'dashjs';
++
++const NS = 'jellyfin-youtube-relay';
++
++/** Same values as YT.PlayerState. */
++const PlayerState = { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3 };
++
++/** A pause this close to the end, in seconds, is the end itself: browsers pause a video just before "ended". */
++const END_SLACK_SECONDS = 0.5;
++
++/** Playback that freezes this close to the end for this long is over, even if "ended" never comes (as on some TVs). */
++const END_STALL_SECONDS = 1;
++const END_STALL_MS = 1500;
++
++/** Playback that freezes anywhere else for this long won't recover. */
++const STALL_MS = 15000;
++
++const video = document.getElementById('player') as HTMLVideoElement;
++let playerState = PlayerState.UNSTARTED;
++let isReady = false;
++let hasFailed = false;
++let playWhenReady = false;
++let lastTime = -1;
++let lastProgressAt = 0;
++
++function send(type: string, data?: unknown) {
++    // The embedding app can be a file:// page, whose origin can't be named as a target. Nothing here is private.
++    window.parent.postMessage({ ns: NS, type, data }, '*');
++}
++
++function sendState() {
++    send('state', {
++        currentTime: video.currentTime,
++        duration: Number.isFinite(video.duration) ? video.duration : 0,
++        playerState,
++        volume: Math.round(video.volume * 100),
++        muted: video.muted
++    });
++}
++
++function setPlayerState(state: number) {
++    if (playerState === state || playerState === PlayerState.ENDED && state !== PlayerState.PLAYING) {
++        return;
++    }
++    playerState = state;
++    sendState();
++    send('stateChange', state);
++}
++
++function fail(reason: string) {
++    if (hasFailed) {
++        return;
++    }
++    hasFailed = true;
++    console.error('Trailer failed', reason);
++    send('error', reason);
++}
++
++function play() {
++    playWhenReady = true;
++    if (isReady) {
++        video.play().catch(e => fail(`play: ${e?.name ?? e}`));
++    }
++}
++
++window.addEventListener('message', e => {
++    const msg = e.data;
++    if (e.source !== window.parent || msg?.ns !== NS) {
++        return;
++    }
++    switch (msg.cmd) {
++        case 'play': play(); break;
++        case 'pause': playWhenReady = false; video.pause(); break;
++        case 'stop': playWhenReady = false; video.pause(); break;
++        case 'seek': video.currentTime = Number(msg.arg) || 0; break;
++        case 'volume': video.volume = Math.min(1, Math.max(0, (Number(msg.arg) || 0) / 100)); break;
++        case 'mute': video.muted = !!msg.arg; break;
++        default: return;
++    }
++    sendState();
++});
++
++video.addEventListener('playing', () => setPlayerState(PlayerState.PLAYING));
++video.addEventListener('waiting', () => setPlayerState(PlayerState.BUFFERING));
++video.addEventListener('ended', () => setPlayerState(PlayerState.ENDED));
++video.addEventListener('pause', () => {
++    if (!video.ended && !(video.currentTime >= video.duration - END_SLACK_SECONDS)) {
++        setPlayerState(PlayerState.PAUSED);
++    }
++});
++
++function checkStall() {
++    const now = performance.now();
++    if (!isReady || !playWhenReady || playerState === PlayerState.ENDED || video.currentTime !== lastTime) {
++        lastTime = video.currentTime;
++        lastProgressAt = now;
++        return;
++    }
++    const stalledMs = now - lastProgressAt;
++    if (stalledMs > END_STALL_MS && video.currentTime >= video.duration - END_STALL_SECONDS) {
++        video.pause();
++        setPlayerState(PlayerState.ENDED);
++    } else if (stalledMs > STALL_MS) {
++        fail('playback stalled');
++    }
++}
++
++async function load(videoId: string) {
++    const response = await fetch(`/Trailer/Manifest?v=${encodeURIComponent(videoId)}`, { cache: 'no-store' });
++    if (!response.ok) {
++        const details = await response.json().catch(() => undefined);
++        throw new Error(details?.error ?? `HTTP ${response.status}`);
++    }
++
++    // The server makes a new manifest for each request, so the player gets this one rather than its url.
++    const manifestUrl = URL.createObjectURL(new Blob([await response.text()], { type: 'application/dash+xml' }));
++    const player = dashjs.MediaPlayer().create();
++    player.on(dashjs.MediaPlayer.events.ERROR, (e: any) => fail(`dash: ${e?.error?.message ?? e?.error?.code ?? 'unknown'}`));
++    player.on(dashjs.MediaPlayer.events.CAN_PLAY, () => {
++        if (isReady) {
++            return;
++        }
++        isReady = true;
++        sendState();
++        send('ready');
++        if (playWhenReady) {
++            play();
++        }
++    });
++    player.initialize(video, manifestUrl, false);
++    setInterval(() => {
++        checkStall();
++        sendState();
++    }, 250);
++}
++
++send('hello');
++load(new URLSearchParams(window.location.search).get('v') ?? '').catch(e => fail(e?.message ?? String(e)));
+diff --git a/Grayjay.Desktop.Web/vite.trailer.config.ts b/Grayjay.Desktop.Web/vite.trailer.config.ts
+new file mode 100644
+index 0000000..d51a36a
+--- /dev/null
++++ b/Grayjay.Desktop.Web/vite.trailer.config.ts
+@@ -0,0 +1,16 @@
++import { defineConfig } from 'vite';
++
++// The trailer player (src/trailer) is a page of its own with a single script, whose name stays the same:
++// the server lets some devices load exactly these two files without pairing (TrailerAccess.cs).
++export default defineConfig({
++  root: 'src/trailer',
++  base: './',
++  build: {
++    target: 'esnext',
++    outDir: '../../dist/trailer',
++    emptyOutDir: true,
++    rollupOptions: {
++      output: { entryFileNames: 'trailer.js', inlineDynamicImports: true }
++    }
++  }
++});
